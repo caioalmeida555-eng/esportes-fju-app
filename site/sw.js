@@ -1,6 +1,6 @@
 // Service worker leve do Esportes FJU: guarda a casca do site para abrir
 // rápido e funcionar como app na tela inicial. Dados vêm sempre da central.
-const CACHE = "esportes-fju-v12";
+const CACHE = "esportes-fju-v13";
 const CASCA = ["./", "index.html", "css/style.css", "js/config.js", "js/dados.js", "js/pdf-inscricoes.js", "js/jspdf.umd.min.js", "js/app.js",
   "manifest.webmanifest", "icons/logo.png", "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", e => {
@@ -10,15 +10,25 @@ self.addEventListener("activate", e => {
   e.waitUntil(caches.keys().then(chaves =>
     Promise.all(chaves.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
+self.addEventListener("message", e => {
+  if (e.data && e.data.tipo === "PULAR_ESPERA") self.skipWaiting();
+});
 self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return; // central sempre ao vivo
+  // HTML/JS/CSS: rede primeiro SEM cache HTTP (no-store), para a atualização
+  // aparecer na hora; o cache guardado serve só quando está offline.
+  const codigo = e.request.mode === "navigate" || /\.(?:html|js|css)$/.test(url.pathname);
+  const pedido = codigo ? new Request(e.request, { cache: "no-store" }) : e.request;
   e.respondWith(
-    fetch(e.request).then(resp => {
-      const copia = resp.clone();
-      caches.open(CACHE).then(c => c.put(e.request, copia));
+    fetch(pedido).then(resp => {
+      if (resp.ok) {
+        const copia = resp.clone();
+        caches.open(CACHE).then(c => c.put(e.request, copia));
+      }
       return resp;
-    }).catch(() => caches.match(e.request).then(r => r || caches.match("index.html")))
+    }).catch(() => caches.match(e.request, { ignoreSearch: true })
+      .then(r => r || caches.match("index.html")))
   );
 });
 
