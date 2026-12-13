@@ -1,0 +1,367 @@
+"use strict";
+/* PDF de inscrições do Esportes FJU — layout idêntico à prévia aprovada
+   (previa-pdf-inscricoes.pdf / gerar-previa-pdf.py): A4, margens 15/10/16 mm,
+   fundo verde clarinho, cabeçalho e faixas verde escuro arredondados, resumo
+   por modalidade, times em cartões brancos e jogadores em duas colunas.
+   Geração no navegador com jsPDF (MIT, vendorizado em js/jspdf.umd.min.js,
+   licença em js/jspdf.LICENSE.txt). Este arquivo também roda em Node para o
+   teste que gera o PDF de exemplo com o mesmo código. */
+(function (global) {
+  const PT = 25.4 / 72;               // ponto -> mm
+  const LARG = 210, ALT = 297;        // A4 em mm
+  const MARGEM = 15, FUNDO = 16;
+  const UTIL = LARG - 2 * MARGEM;     // 180 mm
+  /* A prévia (ReportLab) tem margem superior de 10 mm + padding de moldura
+     de 6 pt: o conteúdo começa a 12,12 mm e termina a 278,88 mm. */
+  const TOPO = 10 + 6 * (25.4 / 72);
+  const LIMITE = ALT - FUNDO - 6 * (25.4 / 72);
+  const COR = {
+    escuro: [11, 107, 52],            // #0B6B34
+    medio: [46, 158, 91],             // #2E9E5B
+    claro: [231, 243, 234],           // #E7F3EA (fundo da página)
+    circulo: [217, 237, 221],         // #D9EDDE
+    cinza: [90, 107, 94],             // #5A6B5E
+    vermelho: [192, 57, 43],          // marca de menor de 18
+    texto: [22, 48, 30],              // #16301E
+    branco: [255, 255, 255],
+    linha: [220, 233, 223],           // #DCE9DF
+    subtitulo: [217, 237, 221],       // #D9EDDE
+  };
+  const PADRAO = 6 * PT;              // padding padrão de tabela da prévia (6 pt)
+
+  /* ---------- idade (capitão e jogador, campo "idade" na central) ---------- */
+  function idadeValida(valor) {
+    if (valor === null || valor === undefined || valor === "") return null;
+    const n = typeof valor === "number" ? valor : (/^\d{1,3}$/.test(String(valor).trim()) ? parseInt(valor, 10) : NaN);
+    return Number.isInteger(n) && n >= 5 && n <= 99 ? n : null;
+  }
+  function ehMenor(pessoa) {
+    const idade = idadeValida(pessoa && pessoa.idade);
+    return idade !== null && idade < 18;
+  }
+  function textoIdade(pessoa) {
+    const idade = idadeValida(pessoa && pessoa.idade);
+    return idade === null ? "idade não informada" : idade + " anos";
+  }
+
+  /* ---------- agrupamento dos times da central por modalidade ---------- */
+  function agrupar(times, modalidades) {
+    const ordem = (modalidades || []).map(m => (typeof m === "string" ? m : m.nome));
+    const grupos = new Map();
+    for (const t of times || []) {
+      if (!t || !t.modalidade) continue;
+      if (!grupos.has(t.modalidade)) grupos.set(t.modalidade, []);
+      grupos.get(t.modalidade).push(t);
+    }
+    const nomes = [...ordem.filter(n => grupos.has(n)),
+                   ...[...grupos.keys()].filter(n => !ordem.includes(n)).sort()];
+    return nomes.map(nome => ({
+      nome,
+      times: grupos.get(nome)
+        .slice()
+        .sort((a, b) => (a.criadoEm || 0) - (b.criadoEm || 0) ||
+                        String(a.nomeTime || "").localeCompare(String(b.nomeTime || ""), "pt-BR"))
+        .map(t => ({
+          nomeTime: t.nomeTime || "Time sem nome",
+          jogadores: [
+            { nome: (t.capitao && t.capitao.nome) || "Capitão",
+              idade: t.capitao && t.capitao.idade,
+              contato: (t.capitao && t.capitao.whats) || "", capitao: true },
+            ...(t.jogadores || []).map(j => ({
+              nome: j.nome || "Jogador", idade: j.idade,
+              contato: j.whats || "", capitao: false })),
+          ],
+        })),
+    }));
+  }
+
+  /* Símbolo da modalidade como SVG (mesmo desenho de js/dados.js) dentro do
+     círculo verde clarinho, igual à prévia: círculo r=108 em 220 e desenho
+     reduzido com translate(24,24) scale(0.78). */
+  function svgSimbolo(modalidade) {
+    const interno = String((modalidade && modalidade.svg) || "")
+      .replace(/^<svg[^>]*>/, "").replace(/<\/svg>\s*$/, "");
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="330" height="330" viewBox="0 0 220 220">' +
+      '<circle cx="110" cy="110" r="108" fill="#D9EDDE"/>' +
+      '<g transform="translate(24,24) scale(0.78)">' + interno + "</g></svg>";
+  }
+
+  /* ---------- desenho (medidas em mm, fontes em pt, como na prévia) ---------- */
+  function fonte(doc, estilo, tamanho, cor) {
+    doc.setFont("helvetica", estilo);
+    doc.setFontSize(tamanho);
+    doc.setTextColor(cor[0], cor[1], cor[2]);
+  }
+  function quebrar(doc, texto, estilo, tamanho, largura) {
+    fonte(doc, estilo, tamanho, COR.texto);
+    return doc.splitTextToSize(String(texto ?? ""), largura);
+  }
+  /* Linha de base como na prévia: primeira linha em topo + tamanho da
+     fonte, seguintes espaçadas pelo leading. */
+  function linhas(doc, lista, x, topo, estilo, tamanho, leading, cor, alinhamento) {
+    fonte(doc, estilo, tamanho, cor);
+    lista.forEach((linha, i) => {
+      doc.text(linha, x, topo + tamanho * PT + i * leading * PT,
+               alinhamento ? { align: alinhamento } : undefined);
+    });
+    return lista.length * leading * PT;
+  }
+  function fundoPagina(doc) {
+    doc.setFillColor(COR.claro[0], COR.claro[1], COR.claro[2]);
+    doc.rect(0, 0, LARG, ALT, "F");
+  }
+  function novaPagina(doc) {
+    doc.addPage("a4", "portrait");
+    fundoPagina(doc);
+    return TOPO;
+  }
+  /* Espaçador como na prévia: se não couber no fim da página, ele passa
+     para o topo da página seguinte (é o que desloca a faixa na página 2). */
+  function espaco(doc, y, mm) {
+    return y + mm > LIMITE ? novaPagina(doc) + mm : y + mm;
+  }
+
+  function gerar(dados, JsPDF) {
+    const grupos = dados.modalidades || [];
+    const totalTimes = grupos.reduce((s, g) => s + g.times.length, 0);
+    const totalJog = grupos.reduce((s, g) =>
+      s + g.times.reduce((a, t) => a + t.jogadores.length, 0), 0);
+    const doc = new JsPDF({ unit: "mm", format: "a4", orientation: "portrait",
+                            compress: true });
+    doc.setProperties({ title: "Inscrições — Esportes FJU", author: "Esportes FJU" });
+    fundoPagina(doc);
+    let y = TOPO;
+
+    /* ---- cabeçalho: logo 26 mm + título/cidade/data/totais ---- */
+    const titulo = quebrar(doc, "Inscrições — Esportes FJU", "bold", 26, UTIL - 32 - PADRAO - 5);
+    const sub1 = quebrar(doc, dados.cidade + "  •  " + dados.data, "normal", 12.5, UTIL - 32 - PADRAO - 5);
+    const sub2 = quebrar(doc, totalJog + (totalJog === 1 ? " jogador inscrito em " : " jogadores inscritos em ") + totalTimes +
+      (totalTimes === 1 ? " time" : " times") + ", em " + grupos.length +
+      (grupos.length === 1 ? " modalidade" : " modalidades"),
+      "normal", 12.5, UTIL - 32 - PADRAO - 5);
+    const altTextoCab = (titulo.length * 30 + (sub1.length + sub2.length) * 16) * PT;
+    const altCab = Math.max(26, altTextoCab) + 10;
+    doc.setFillColor(COR.escuro[0], COR.escuro[1], COR.escuro[2]);
+    doc.roundedRect(MARGEM, y, UTIL, altCab, 6 * PT, 6 * PT, "F");
+    if (dados.logo) doc.addImage(dados.logo, "PNG", MARGEM + 5, y + (altCab - 26) / 2, 26, 26);
+    let ty = y + (altCab - altTextoCab) / 2;
+    ty += linhas(doc, titulo, MARGEM + 32 + PADRAO, ty, "bold", 26, 30, COR.branco);
+    ty += linhas(doc, sub1, MARGEM + 32 + PADRAO, ty, "normal", 12.5, 16, COR.subtitulo);
+    linhas(doc, sub2, MARGEM + 32 + PADRAO, ty, "normal", 12.5, 16, COR.subtitulo);
+    y = espaco(doc, y + altCab, 5);
+
+    /* ---- resumo por modalidade ---- */
+    if (y + 18 * PT + 2.5 + 10 > LIMITE) y = novaPagina(doc);
+    y = espaco(doc, y + linhas(doc, ["Resumo por modalidade"], MARGEM + PADRAO, y, "bold", 15, 18, COR.escuro), 2.5);
+    const colunas = [UTIL * 0.55, UTIL * 0.2, UTIL * 0.25];
+    const linhasResumo = [
+      { cab: true, celulas: ["Modalidade", "Times", "Jogadores"] },
+      ...grupos.map(g => ({ celulas: [g.nome, String(g.times.length),
+        String(g.times.reduce((a, t) => a + t.jogadores.length, 0))] })),
+      { total: true, celulas: ["Total", String(totalTimes), String(totalJog)] },
+    ].map(l => {
+      const tamanho = l.cab ? 11 : 11.5, leading = l.cab ? 14 : 15;
+      const textos = l.celulas.map((c, i) =>
+        quebrar(doc, c, l.cab || l.total || i > 0 ? "bold" : "normal", tamanho, colunas[i] - 8));
+      return { ...l, tamanho, leading, textos,
+               altura: Math.max(...textos.map(t => t.length)) * leading * PT + 5.2 };
+    });
+    let i = 0;
+    while (i < linhasResumo.length) {
+      const segmento = [];
+      let altSeg = 0;
+      while (i < linhasResumo.length && y + altSeg + linhasResumo[i].altura <= LIMITE) {
+        segmento.push(linhasResumo[i]); altSeg += linhasResumo[i].altura; i++;
+      }
+      if (!segmento.length) { y = novaPagina(doc); continue; }
+      doc.saveGraphicsState();
+      doc.roundedRect(MARGEM, y, UTIL, altSeg, 5 * PT, 5 * PT, null);
+      doc.clip();
+      doc.discardPath();
+      let ry = y;
+      segmento.forEach((l, idx) => {
+        const corFundo = l.cab ? COR.escuro : l.total ? COR.circulo : COR.branco;
+        doc.setFillColor(corFundo[0], corFundo[1], corFundo[2]);
+        doc.rect(MARGEM, ry, UTIL, l.altura, "F");
+        if (!l.cab && !l.total && !(idx === segmento.length - 1 && i >= linhasResumo.length)) {
+          doc.setDrawColor(COR.circulo[0], COR.circulo[1], COR.circulo[2]);
+          doc.setLineWidth(0.6 * PT);
+          doc.line(MARGEM, ry + l.altura, MARGEM + UTIL, ry + l.altura);
+        }
+        let cx = MARGEM;
+        l.textos.forEach((texto, c) => {
+          const estilo = l.cab || l.total || c > 0 ? "bold" : "normal";
+          const cor = l.cab ? COR.branco : COR.texto;
+          if (c === 0 && !l.cab) linhas(doc, texto, cx + 4, ry + 2.6, estilo, l.tamanho, l.leading, cor);
+          else linhas(doc, texto, cx + colunas[c] / 2, ry + 2.6, estilo, l.tamanho, l.leading, cor, "center");
+          cx += colunas[c];
+        });
+        ry += l.altura;
+      });
+      doc.restoreGraphicsState();
+      y += altSeg;
+      if (i < linhasResumo.length) y = novaPagina(doc);
+    }
+    y = espaco(doc, y, 6);
+
+    /* ---- seções por modalidade ---- */
+    for (const grupo of grupos) {
+      const qtd = grupo.times.reduce((a, t) => a + t.jogadores.length, 0);
+      if (LIMITE - y < 75) y = novaPagina(doc);   // CondPageBreak(75mm) da prévia
+      const nomeMod = quebrar(doc, grupo.nome, "bold", 19, UTIL - 23 - PADRAO - PADRAO);
+      const qtdMod = quebrar(doc, qtd + (qtd === 1 ? " jogador  •  " : " jogadores  •  ") + grupo.times.length +
+        (grupo.times.length === 1 ? " time" : " times"),
+        "normal", 11.5, UTIL - 23 - PADRAO - PADRAO);
+      const altTextoFaixa = (nomeMod.length * 22 + qtdMod.length * 15) * PT;
+      const altFaixa = Math.max(17, altTextoFaixa) + 6;
+      doc.setFillColor(COR.escuro[0], COR.escuro[1], COR.escuro[2]);
+      doc.roundedRect(MARGEM, y, UTIL, altFaixa, 6 * PT, 6 * PT, "F");
+      const simbolo = dados.simbolos && dados.simbolos[grupo.nome];
+      if (simbolo) doc.addImage(simbolo, "PNG", MARGEM + 4, y + (altFaixa - 17) / 2, 17, 17);
+      let fy = y + (altFaixa - altTextoFaixa) / 2;
+      fy += linhas(doc, nomeMod, MARGEM + 23 + PADRAO, fy, "bold", 19, 22, COR.branco);
+      linhas(doc, qtdMod, MARGEM + 23 + PADRAO, fy, "normal", 11.5, 15, COR.subtitulo);
+      y = espaco(doc, y + altFaixa, 4);
+
+      for (const time of grupo.times) y = espaco(doc, cartaoTime(doc, time, y), 4.5);
+      y = espaco(doc, y, 3);
+    }
+
+    /* ---- rodapé em todas as páginas (sem "dados de exemplo") ---- */
+    const paginas = doc.getNumberOfPages();
+    for (let p = 1; p <= paginas; p++) {
+      doc.setPage(p);
+      fonte(doc, "normal", 9, COR.cinza);
+      doc.text("Esportes FJU", MARGEM, ALT - 12);
+      doc.text("Página " + p, LARG - MARGEM, ALT - 12, { align: "right" });
+    }
+    return doc;
+  }
+
+  /* Cartão branco do time: cabeçalho + jogadores em duas colunas numerados
+     (1..metade à esquerda, resto à direita, como na prévia). */
+  function cartaoTime(doc, time, y) {
+    const xCartao = MARGEM + 4, largCartao = UTIL - 8;   // cartão centrado, 172 mm
+    const xConteudo = xCartao + 4;                       // padding de 4 mm
+    const nomeTime = quebrar(doc, time.nomeTime, "bold", 14.5, UTIL * 0.75);
+    const qtdTime = time.jogadores.length + (time.jogadores.length === 1 ? " jogador" : " jogadores");
+    const altCab = Math.max(nomeTime.length * 17, 13) * PT + 3 * PT + 1;
+    const metade = Math.ceil(time.jogadores.length / 2);
+    const pares = [];
+    for (let k = 0; k < metade; k++) {
+      pares.push([time.jogadores[k], time.jogadores[k + metade] || null]);
+    }
+    const celula = (jog, numero) => {
+      if (!jog) return null;
+      const nome = quebrar(doc, numero + ". " + jog.nome, "bold", 12, (UTIL - 8) / 2 - 6);
+      const detalheBase = textoIdade(jog) + "  •  " + (jog.contato || "contato não informado");
+      const detalhe = quebrar(doc, detalheBase + (jog.capitao ? "  •  CAPITÃO" : "")
+                              + (ehMenor(jog) ? "  •  MENOR DE 18" : ""),
+                              "normal", 10.5, (UTIL - 8) / 2 - 6);
+      return { jog, nome, detalhe, detalheBase,
+               altura: (nome.length * 15 + detalhe.length * 13.5) * PT };
+    };
+    const linhasGrade = pares.map((par, k) => {
+      const celulas = [celula(par[0], k + 1), celula(par[1], k + metade + 1)];
+      return { celulas,
+               altura: Math.max(...celulas.map(c => c ? c.altura : 0)) + 3.2 };
+    });
+    const altGrade = linhasGrade.reduce((s, l) => s + l.altura, 0);
+    const alturaTotal = 3.5 + altCab + 3 * PT + 3 * PT + altGrade + 3;
+
+    const desenharCabecalho = topo => {
+      linhas(doc, nomeTime, xConteudo, topo + 3.5 + 3 * PT, "bold", 14.5, 17, COR.escuro);
+      const topoQtd = topo + 3.5 + 3 * PT +
+        Math.max(0, (nomeTime.length * 17 * PT - 13 * PT) / 2);
+      linhas(doc, [qtdTime], xConteudo + UTIL * 0.75, topoQtd, "normal", 10.5, 13, COR.cinza);
+      return topo + 3.5 + altCab + 3 * PT + 3 * PT;
+    };
+    const desenharLinha = (linha, topo, ultima) => {
+      linha.celulas.forEach((c, col) => {
+        if (!c) return;
+        const x = xConteudo + col * ((UTIL - 8) / 2);
+        let cy = topo + 1.6;
+        cy += linhas(doc, c.nome, x, cy, "bold", 12, 15, COR.texto);
+        c.detalhe.forEach((texto, li) => {
+          const base = cy + 10.5 * PT + li * 13.5 * PT;
+          // CAPITÃO em verde e MENOR DE 18 em vermelho, o resto em cinza
+          const marcas = [["CAPITÃO", COR.medio], ["MENOR DE 18", COR.vermelho]];
+          let resto = texto, cx = x;
+          while (resto) {
+            let achou = null;
+            for (const [marca, cor] of marcas) {
+              const pos = resto.indexOf(marca);
+              if (pos >= 0 && (!achou || pos < achou.pos)) achou = { marca, cor, pos };
+            }
+            if (!achou) {
+              fonte(doc, "normal", 10.5, COR.cinza);
+              doc.text(resto, cx, base);
+              break;
+            }
+            if (achou.pos > 0) {
+              const antes = resto.slice(0, achou.pos);
+              fonte(doc, "normal", 10.5, COR.cinza);
+              doc.text(antes, cx, base);
+              cx += doc.getTextWidth(antes);
+            }
+            fonte(doc, "bold", 10.5, achou.cor);
+            doc.text(achou.marca, cx, base);
+            cx += doc.getTextWidth(achou.marca);
+            resto = resto.slice(achou.pos + achou.marca.length);
+          }
+        });
+      });
+      if (!ultima) {
+        doc.setDrawColor(COR.linha[0], COR.linha[1], COR.linha[2]);
+        doc.setLineWidth(0.5 * PT);
+        doc.line(xConteudo, topo + linha.altura, xCartao + largCartao, topo + linha.altura);
+      }
+    };
+    const fundoCartao = (topo, altura) => {
+      doc.setFillColor(COR.branco[0], COR.branco[1], COR.branco[2]);
+      doc.roundedRect(xCartao, topo, largCartao, altura, 6 * PT, 6 * PT, "F");
+    };
+
+    if (y + alturaTotal <= LIMITE || alturaTotal > LIMITE - TOPO && y === TOPO) {
+      if (y + alturaTotal > LIMITE && alturaTotal <= LIMITE - TOPO) y = novaPagina(doc);
+    } else if (alturaTotal <= LIMITE - TOPO) {
+      y = novaPagina(doc);
+    }
+    if (y + alturaTotal <= LIMITE) {
+      fundoCartao(y, alturaTotal);
+      let gy = desenharCabecalho(y);
+      linhasGrade.forEach((linha, idx) => {
+        desenharLinha(linha, gy, idx === linhasGrade.length - 1);
+        gy += linha.altura;
+      });
+      return y + alturaTotal;
+    }
+    /* Time maior que uma página: continua em cartões nas páginas seguintes. */
+    let restante = linhasGrade.slice();
+    let primeiro = true;
+    while (restante.length) {
+      const altCabecalho = primeiro ? 3.5 + altCab + 6 * PT : 3.5;
+      const cabem = [];
+      let alt = altCabecalho + 3;
+      while (restante.length && y + alt + restante[0].altura <= LIMITE) {
+        alt += restante[0].altura;
+        cabem.push(restante.shift());
+      }
+      if (!cabem.length) { y = novaPagina(doc); continue; }
+      fundoCartao(y, alt);
+      let gy = primeiro ? desenharCabecalho(y) : y + 3.5;
+      cabem.forEach((linha, idx) => {
+        desenharLinha(linha, gy, !restante.length && idx === cabem.length - 1);
+        gy += linha.altura;
+      });
+      y += alt;
+      primeiro = false;
+      if (restante.length) y = novaPagina(doc);
+    }
+    return y;
+  }
+
+  const api = { gerar, agrupar, svgSimbolo, idadeValida, textoIdade, ehMenor };
+  global.PdfInscricoes = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof window !== "undefined" ? window : globalThis);

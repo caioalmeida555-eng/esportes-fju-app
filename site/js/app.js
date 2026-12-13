@@ -1,0 +1,2020 @@
+"use strict";
+/* Esportes FJU — site com a mesma aparência e as mesmas funções do app,
+   falando com a MESMA central Firebase (projeto esportes-fju, Spark grátis).
+   Mesmos documentos/campos do app (ver CENTRAL.md): app e site enxergam os
+   mesmos dados. Sem Cloud Storage: imagens comprimidas em base64 no
+   Firestore, como no app. */
+const $ = (s, el) => (el || document).querySelector(s);
+const tela = $("#tela");
+const MAX_CARROSSEL = 15;
+const VERSAO_SITE = "site-1.10";
+const VERSAO_APP_ATUAL = "1.8"; // versão do app anunciada no botão de baixar
+const NOME_CAPITAL = "João Pessoa — Capital";
+const ID_CAPITAL = "central-catedral";
+const DONO_HASH = "57845615db4d21e928a66b65333a704d8eb1999bfbcfed188fa6f70dc332c6ed";
+const PARAMS = new URLSearchParams(location.search);
+const DEMO = PARAMS.has("demo");
+
+/* ---------------- regras puras (iguais às do app) ---------------- */
+function nomeCompletoValido(b) {
+  if (!b) return false;
+  return b.trim().split(/\s+/).filter(w => (w.match(/\p{L}/gu) || []).length >= 2).length >= 2;
+}
+function whatsappValido(bruto) {
+  let d = (bruto || "").replace(/\D/g, "");
+  if (d.startsWith("55") && d.length >= 12) d = d.substring(2);
+  if (d.length !== 10 && d.length !== 11) return false;
+  const ddd = parseInt(d.substring(0, 2), 10);
+  if (ddd < 11 || ddd > 99) return false;
+  if (d.length === 11 && d[2] !== "9") return false;
+  const ass = d.substring(2);
+  return ![...ass].every(c => c === ass[0]);
+}
+/* Link de convite do grupo de WhatsApp da região (igual ao app): aceita
+   https://chat.whatsapp.com/CODIGO e devolve o link limpo; outro
+   endereço devolve "" (não é link de grupo). */
+function normalizarLinkGrupoWhatsApp(bruto) {
+  const m = /^\s*(?:https?:\/\/)?(?:www\.)?chat\.whatsapp\.com\/([A-Za-z0-9_-]{10,64})(?:[/?#].*)?\s*$/i
+    .exec(bruto || "");
+  return m ? "https://chat.whatsapp.com/" + m[1] : "";
+}
+function whatsappFormatado(bruto) {
+  let d = (bruto || "").replace(/\D/g, "");
+  if (d.startsWith("55") && d.length >= 12) d = d.substring(2);
+  if (d.length === 11) return `(${d.slice(0,2)}) ${d.slice(2,7)}-${d.slice(7)}`;
+  if (d.length === 10) return `(${d.slice(0,2)}) ${d.slice(2,6)}-${d.slice(6)}`;
+  return bruto || "";
+}
+function whatsappDigitos(bruto) {
+  let d = (bruto || "").replace(/\D/g, "");
+  if (d.startsWith("55") && d.length >= 12) return d;
+  return "55" + d;
+}
+function slug(nome) {
+  const s = (nome || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return s || "regiao";
+}
+function nomeExibicao(nome) {
+  const n = (nome || "").trim();
+  if (/^(central catedral|joão pessoa)$/i.test(n) || n === NOME_CAPITAL) return NOME_CAPITAL;
+  return n;
+}
+function idRegiao(nome) { return nomeExibicao(nome) === NOME_CAPITAL ? ID_CAPITAL : slug(nome); }
+function normalizarBusca(t) {
+  return (t || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
+}
+function buscarCidades(termo) {
+  const t = normalizarBusca(termo);
+  const todas = [NOME_CAPITAL, ...window.CIDADES_PB.filter(c => c !== "João Pessoa")];
+  if (!t) return todas;
+  return todas.filter(nome => {
+    const n = normalizarBusca(nome);
+    return n.startsWith(t) || n.split(/[^a-z0-9]+/).some(p => p.startsWith(t));
+  });
+}
+async function sha256(texto) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+const hashConvite = cod => sha256("convite:" + (cod || "").trim().toUpperCase());
+const senhaHashAdm = (regiaoId, nome, senha) => sha256(`adm:${regiaoId}:${slug(nome)}:${senha}`);
+function gerarCodigo(n, prefixo) {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const rnd = new Uint32Array(n); crypto.getRandomValues(rnd);
+  return (prefixo || "") + [...rnd].map(v => chars[v % chars.length]).join("");
+}
+function limparErro(bruto) {
+  let s = String(bruto || "");
+  s = s.replace(/(senha|codigo|código|token|whats|whatsapp|email|e-mail)\s*[:=]\s*\S+/gi, "$1: [removido]");
+  s = s.replace(/\b(FJU|DONO)-[A-Z0-9]{4,}\b/gi, "[código removido]");
+  s = s.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[e-mail removido]");
+  s = s.replace(/\(?\d{2}\)?\s?9?\s?\d{4,5}[- ]\d{4}/g, "[número removido]");
+  s = s.replace(/\d[\d .()-]{6,}\d/g, "[número removido]");
+  s = s.replace(/\b[A-Za-z0-9_-]{28,}\b/g, "[removido]");
+  s = s.trim().replace(/\s+/g, " ");
+  return s.length > 500 ? s.slice(0, 500) : s;
+}
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function horaMensagem(ts) {
+  if (!ts) return "";
+  const d = new Date(ts), hoje = new Date();
+  const hh = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  return d.toDateString() === hoje.toDateString() ? "hoje, " + hh
+    : d.toLocaleDateString("pt-BR") + ", " + hh;
+}
+
+/* ---------------- estado ---------------- */
+const S = {
+  user: null,            // {uid, email, photoURL}
+  perfil: null,          // {nomeCompleto, regiaoId, regiaoNome}
+  regiao: null,          // documento regioes/{id}
+  banner: null,          // dataURL ou null
+  carrossel: [],         // [dataURL]
+  papel: null,           // "dono" | "lider" | "adm" | null (sessão de administração)
+  nomeAdm: "",           // nome do ADM logado (assina a mensagem do ADM)
+  ehDono: false,
+  telaAtual: "entrada",
+  pendenteTime: null,    // {codigo, regiaoId} vindo do link de convite
+};
+const LS = {
+  get(k, padrao) { try { const v = localStorage.getItem("fju_" + k); return v === null ? padrao : JSON.parse(v); } catch (e) { return padrao; } },
+  set(k, v) { try { localStorage.setItem("fju_" + k, JSON.stringify(v)); } catch (e) {} },
+  del(k) { try { localStorage.removeItem("fju_" + k); } catch (e) {} },
+};
+/* "lembrar" das senhas: guardado só neste navegador, ofuscado (não é cofre;
+   quem usa o mesmo navegador pode ver — por isso a caixinha é escolha da pessoa) */
+function guardarLembrado(chave, valor) {
+  LS.set("lembrar_" + chave, btoa(unescape(encodeURIComponent(valor.split("").reverse().join("")))));
+}
+function lerLembrado(chave) {
+  const v = LS.get("lembrar_" + chave, null);
+  if (!v) return null;
+  try { return decodeURIComponent(escape(atob(v))).split("").reverse().join(""); } catch (e) { return null; }
+}
+
+/* ---------------- erros: registro local + envio à central ---------------- */
+function registrarErro(telaNome, mensagem) {
+  const lista = LS.get("erros", []);
+  lista.unshift({ tela: telaNome, mensagem: String(mensagem), dataHora: new Date().toLocaleString("pt-BR"), criadoEm: Date.now(), enviado: false });
+  LS.set("erros", lista.slice(0, 100));
+  enviarErros().catch(() => {});
+}
+async function enviarErros() {
+  const lista = LS.get("erros", []);
+  const pendentes = lista.filter(e => !e.enviado);
+  if (!pendentes.length) return true;
+  let ok = true;
+  for (const e of pendentes) {
+    try {
+      const uid = S.user ? S.user.uid : "anonimo";
+      await dbSet(`erros/${uid}_${e.criadoEm}`, {
+        uid, nome: (S.perfil && S.perfil.nomeCompleto) || "", regiao: (S.perfil && S.perfil.regiaoNome) || "",
+        regiaoId: (S.perfil && S.perfil.regiaoId) || "", versao: VERSAO_SITE, tela: e.tela.slice(0, 40),
+        mensagem: limparErro(e.mensagem), criadoEm: e.criadoEm, dataHora: e.dataHora.slice(0, 40),
+      });
+      e.enviado = true;
+    } catch (err) { ok = false; break; }
+  }
+  // enviou: apaga os registros deste aparelho p/ não acumular;
+  // se falhou, ficam só os que não foram enviados p/ tentar de novo
+  LS.set("erros", ok ? [] : lista.filter(e => !e.enviado));
+  return ok;
+}
+window.addEventListener("error", ev => registrarErro(S.telaAtual, "erro no site: " + (ev.message || ev.type)));
+window.addEventListener("unhandledrejection", ev => registrarErro(S.telaAtual, "erro no site: " + (ev.reason && ev.reason.message || ev.reason)));
+
+/* ---------------- camada de dados (Firestore ou demonstração) ---------------- */
+let db = null, auth = null;
+const demoDB = {};   // caminho -> documento (só no modo ?demo, para prévia sem login)
+function demoSeed() {
+  const agora = Date.now();
+  demoDB["config/app"] = { regioes: [{ id: ID_CAPITAL, nome: "Central Catedral" }], atualizadoEm: agora };
+  demoDB["config/dono"] = { uid: "demo-dono", email: "dono@exemplo.com" };
+  demoDB[`regioes/${ID_CAPITAL}`] = {
+    nome: NOME_CAPITAL, igrejas: [], mensagem: "Sábado tem jogo! Cheguem 30 min antes.",
+    mensagemTs: agora - 3600e3, vagas: {}, liderUid: "demo-dono", liderNome: "Líder da região",
+    mensagemAdm: "Não esqueçam o documento no dia do jogo!", mensagemAdmNome: "Carlos",
+    mensagemAdmTs: agora - 1800e3,
+    bannerVersao: 0, carrosselVersoes: [], versao: agora, atualizadoEm: agora,
+    linkWhatsApp: "https://chat.whatsapp.com/ExemploGrupoFJU123456",
+  };
+  demoDB[`regioes/${ID_CAPITAL}/adms/carlos`] = { nome: "Carlos", senha: "1234", senhaHash: "", ativo: true, atualizadoEm: agora };
+  demoDB[`regioes/${ID_CAPITAL}/adms/ana`] = { nome: "Ana", senha: "5678", senhaHash: "", ativo: true, atualizadoEm: agora };
+  demoDB[`regioes/${ID_CAPITAL}/times/ABC234`] = {
+    modalidade: "Futsal", nomeTime: "Guerreiros da Fé", regiaoNome: NOME_CAPITAL,
+    capitao: { nome: "Pedro Silva", idade: 19, igreja: "", whats: "(83) 9 9999-0001" },
+    jogadores: [{ nome: "João Santos", idade: 16, igreja: "", whats: "(83) 9 9999-0002", regiao: NOME_CAPITAL, criadoEm: agora }],
+    vagas: 12, criadoPorUid: "demo-dono", criadoEm: agora, atualizadoEm: agora,
+  };
+  demoDB[`regioes/${ID_CAPITAL}/timesPublicos/ABC234`] = {
+    modalidade: "Futsal", nomeTime: "Guerreiros da Fé", capitaoNome: "Pedro Silva",
+    membros: 2, vagas: 12, atualizadoEm: agora,
+  };
+}
+async function dbGet(path) {
+  if (DEMO) return demoDB[path] ? JSON.parse(JSON.stringify(demoDB[path])) : null;
+  const snap = await db.doc(path).get();
+  return snap.exists ? snap.data() : null;
+}
+async function dbSet(path, dados) {
+  if (DEMO) { demoDB[path] = JSON.parse(JSON.stringify(dados)); return; }
+  await db.doc(path).set(dados);
+}
+async function dbUpdate(path, campos) {
+  if (DEMO) { demoDB[path] = Object.assign({}, demoDB[path], JSON.parse(JSON.stringify(campos))); return; }
+  await db.doc(path).update(campos);
+}
+async function dbDelete(path) {
+  if (DEMO) { delete demoDB[path]; return; }
+  await db.doc(path).delete();
+}
+async function dbList(colecao) {
+  if (DEMO) {
+    const prefixo = colecao + "/";
+    return Object.keys(demoDB).filter(p => p.startsWith(prefixo) && !p.slice(prefixo.length).includes("/"))
+      .map(p => Object.assign({ _id: p.slice(prefixo.length) }, JSON.parse(JSON.stringify(demoDB[p]))));
+  }
+  const snap = await db.collection(colecao).get();
+  return snap.docs.map(d => Object.assign({ _id: d.id }, d.data()));
+}
+/* lote atômico: [{tipo:"set"|"update"|"delete"|"arrayUnion"|"increment", path, dados, campo, valor}] */
+async function dbBatch(ops) {
+  if (DEMO) {
+    for (const op of ops) {
+      if (op.tipo === "set") await dbSet(op.path, op.dados);
+      else if (op.tipo === "delete") await dbDelete(op.path);
+      else if (op.tipo === "arrayUnion") { const d = demoDB[op.path]; d[op.campo] = [...(d[op.campo] || []), op.valor]; Object.assign(d, op.dados || {}); }
+      else if (op.tipo === "increment") { const d = demoDB[op.path]; d[op.campo] = (d[op.campo] || 0) + op.valor; Object.assign(d, op.dados || {}); }
+      else await dbUpdate(op.path, op.dados);
+    }
+    return;
+  }
+  const batch = db.batch();
+  for (const op of ops) {
+    const ref = db.doc(op.path);
+    if (op.tipo === "set") batch.set(ref, op.dados);
+    else if (op.tipo === "delete") batch.delete(ref);
+    else if (op.tipo === "arrayUnion") batch.update(ref, Object.assign({ [op.campo]: firebase.firestore.FieldValue.arrayUnion(op.valor) }, op.dados || {}));
+    else if (op.tipo === "increment") batch.update(ref, Object.assign({ [op.campo]: firebase.firestore.FieldValue.increment(op.valor) }, op.dados || {}));
+    else batch.update(ref, op.dados);
+  }
+  await batch.commit();
+}
+
+/* ---------------- navegação: pilha para o voltar ----------------
+   Setinha no topo das telas internas e botão voltar do navegador/
+   celular voltam para a tela anterior; no início, o voltar sai. */
+const pilhaSite = [];
+let voltandoSite = false, telaAtualSite = S.telaAtual;
+Object.defineProperty(S, "telaAtual", {
+  get() { return telaAtualSite; },
+  set(nova) {
+    if (nova === telaAtualSite) return;
+    const anterior = telaAtualSite;
+    telaAtualSite = nova;
+    if (!voltandoSite && anterior
+        && !(anterior === "entrada" && nova === "inicio")) {
+      pilhaSite.push(anterior);
+      if (pilhaSite.length > 30) pilhaSite.shift();
+      try { history.pushState({ tela: nova }, ""); } catch (e) {}
+    }
+  },
+});
+function abrirTelaSite(tela) {
+  const d = {
+    inicio: () => telaInicio(), entrada: () => telaEntrada(),
+    inscCapitao: () => telaCapitao(S.modalidadeAtual || ""),
+    convite: () => S.conviteAtual
+      ? telaConvite(...S.conviteAtual) : telaInicio(),
+    inscJogador: () => S.codigoJogadorAtual
+      ? telaJogador(S.codigoJogadorAtual) : telaInicio(),
+    admin: () => telaAdmin(), adms: () => telaAdms(),
+    admInscricoes: () => telaInscricoesAdm(S.filtroInscAdmAtual),
+    erros: () => telaErros(), dono: () => telaDono(),
+  };
+  (d[tela] || d.inicio)();
+}
+function voltarSite() {
+  const destino = pilhaSite.length ? pilhaSite.pop()
+    : (S.telaAtual === "inicio" || S.telaAtual === "entrada" ? null : "inicio");
+  if (!destino) return false;
+  voltandoSite = true;
+  try { abrirTelaSite(destino); } finally { voltandoSite = false; }
+  if (destino === "inicio") pilhaSite.length = 0;
+  return true;
+}
+window.addEventListener("popstate", () => { voltarSite(); });
+
+/* Campo de senha/código com olhinho no canto direito: nasce em
+   pontinhos; tocar mostra para conferir, tocar de novo esconde. */
+function campoComOlhinho(id, attrs) {
+  return `<div class="campo-olho"><input class="campo" id="${id}" type="password" ${attrs || ""}>` +
+    `<button type="button" class="olho" aria-label="Mostrar a senha" title="Mostrar a senha">👁</button></div>`;
+}
+function ligarOlhinhos(raiz) {
+  (raiz || document).querySelectorAll(".campo-olho .olho").forEach(b => {
+    b.onclick = () => {
+      const inp = b.parentElement.querySelector("input");
+      const mostrar = inp.type === "password";
+      inp.type = mostrar ? "text" : "password";
+      b.textContent = mostrar ? "🙈" : "👁";
+      b.setAttribute("aria-label", mostrar ? "Esconder a senha" : "Mostrar a senha");
+      inp.focus();
+    };
+  });
+}
+async function copiarTextoSite(textoCopiar) {
+  try { await navigator.clipboard.writeText(textoCopiar); toast("Copiado!"); }
+  catch (e) { toast("Não consegui copiar neste navegador."); }
+}
+
+/* ---------------- interface: utilidades ---------------- */
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(t._timer); t._timer = setTimeout(() => t.hidden = true, 3400);
+}
+function abrirModal(html) {
+  $("#modal").innerHTML = html;
+  $("#modal-fundo").hidden = false;
+  ligarOlhinhos($("#modal"));
+}
+function fecharModal() { $("#modal-fundo").hidden = true; $("#modal").innerHTML = ""; }
+$("#modal-fundo").addEventListener("click", e => { if (e.target.id === "modal-fundo") fecharModal(); });
+function confirmar(titulo, texto, aoConfirmar) {
+  abrirModal(`<h2>${esc(titulo)}</h2><p class="sub">${esc(texto)}</p>
+    <button class="btn" id="m-sim">Sim, confirmar</button>
+    <button class="btn branco" id="m-nao">Cancelar</button>`);
+  $("#m-nao").onclick = fecharModal;
+  $("#m-sim").onclick = () => { fecharModal(); aoConfirmar(); };
+}
+function mostrarTopo(mostrar) {
+  $("#topo").hidden = !mostrar;
+  $("#rodape").hidden = !mostrar;
+  if (mostrar && S.perfil) {
+    $("#topo-cidade").textContent = S.perfil.regiaoNome;
+    const p = $("#btn-perfil");
+    p.innerHTML = S.perfil.fotoPerfil ? `<img src="data:image/jpeg;base64,${S.perfil.fotoPerfil}" alt="">`
+      : S.user && S.user.photoURL ? `<img src="${esc(S.user.photoURL)}" alt="">`
+      : esc((S.perfil.nomeCompleto || "?").trim()[0].toUpperCase());
+  }
+}
+function vagasDe(modalidade) {
+  const v = S.regiao && S.regiao.vagas;
+  if (v && typeof v[modalidade] === "number") return v[modalidade];
+  const m = window.MODALIDADES.find(x => x.nome === modalidade);
+  return m ? m.vagas : 12;
+}
+function seletorCidade(valorInicial) {
+  const wrap = document.createElement("div");
+  wrap.innerHTML = `
+    <button type="button" class="campo" style="text-align:left" data-campo>${esc(valorInicial || "Escolha sua cidade")}</button>
+    <div data-lista hidden>
+      <input class="campo" data-busca placeholder="Digite o começo do nome da cidade" autocomplete="off" style="margin-top:8px">
+      <div class="lista-cidades" data-itens></div>
+    </div>`;
+  let selecionada = valorInicial || "";
+  const campo = wrap.querySelector("[data-campo]"), lista = wrap.querySelector("[data-lista]"),
+        busca = wrap.querySelector("[data-busca]"), itens = wrap.querySelector("[data-itens]");
+  function desenhar() {
+    itens.innerHTML = buscarCidades(busca.value).map(c =>
+      `<button type="button" class="${c === NOME_CAPITAL ? "capital" : ""} ${c === selecionada ? "sel" : ""}" data-cidade="${esc(c)}">${esc(c)}</button>`).join("")
+      || `<button type="button" disabled>Nenhuma cidade com esse começo</button>`;
+    itens.querySelectorAll("[data-cidade]").forEach(b => b.onclick = () => {
+      selecionada = b.dataset.cidade;
+      campo.textContent = selecionada;
+      lista.hidden = true;
+      wrap.dispatchEvent(new CustomEvent("mudou", { detail: selecionada }));
+    });
+  }
+  campo.onclick = () => { lista.hidden = !lista.hidden; if (!lista.hidden) { desenhar(); busca.focus(); } };
+  busca.oninput = desenhar;
+  return { el: wrap, get valor() { return selecionada; } };
+}
+
+/* ---------------- entrada ---------------- */
+function telaEntrada() {
+  S.telaAtual = "entrada"; mostrarTopo(false);
+  const pendente = LS.get("entradaPendente", {});
+  const cidadeInicial = (S.pendenteTime && S.pendenteTime.regiaoNome) || pendente.regiaoNome || "";
+  tela.innerHTML = `
+    <img class="entrada-logo" src="icons/logo.png" alt="Esportes FJU">
+    <h1 class="entrada-titulo">Esportes FJU</h1>
+    <p class="entrada-sub">Comunicação • Eventos • Jogos</p>
+    <div class="cartao">
+      <label class="rotulo" for="ent-nome">Seu nome completo</label>
+      <input class="campo" id="ent-nome" placeholder="Ex.: Maria Silva" autocomplete="name" value="${esc(pendente.nome || "")}">
+      <p class="ajuda">Coloque nome e sobrenome — é assim que seu nome fica registrado.</p>
+      <label class="rotulo">Sua cidade/região</label>
+      <div id="ent-cidade"></div>
+      <button class="btn btn-google" id="ent-google" disabled><span class="g">G</span> Entrar com Google</button>
+      <p class="ajuda" id="ent-ajuda">Preencha o nome completo e escolha a cidade para liberar a entrada.</p>
+      <p class="erro-txt" id="ent-erro" hidden></p>
+    </div>`;
+  const seletor = seletorCidade(cidadeInicial);
+  $("#ent-cidade").appendChild(seletor.el);
+  const nome = $("#ent-nome"), botao = $("#ent-google"), ajuda = $("#ent-ajuda");
+  function conferir() {
+    const ok = nomeCompletoValido(nome.value) && seletor.valor;
+    botao.disabled = !ok;
+    ajuda.textContent = ok ? "Pronto! Agora é só entrar com a sua conta Google."
+      : "Preencha o nome completo e escolha a cidade para liberar a entrada.";
+  }
+  nome.oninput = conferir;
+  seletor.el.addEventListener("mudou", conferir);
+  conferir();
+  botao.onclick = async () => {
+    LS.set("entradaPendente", { nome: nome.value.trim().replace(/\s+/g, " "), regiaoNome: seletor.valor, regiaoId: idRegiao(seletor.valor) });
+    botao.disabled = true; botao.textContent = "Abrindo o Google…";
+    try { await entrarComGoogle(); }
+    catch (e) {
+      registrarErro("entrada", "login Google: " + (e.code || "") + " " + (e.message || e));
+      const erro = $("#ent-erro");
+      erro.hidden = false;
+      erro.textContent = "Não consegui entrar com o Google. Confira a internet e tente de novo.";
+      botao.disabled = false; botao.innerHTML = '<span class="g">G</span> Entrar com Google';
+    }
+  };
+}
+async function entrarComGoogle() {
+  if (DEMO) {
+    S.user = { uid: "demo-dono", email: "dono@exemplo.com", photoURL: "" };
+    await depoisDoLogin();
+    return;
+  }
+  const provider = new firebase.auth.GoogleAuthProvider();
+  try {
+    await auth.signInWithPopup(provider);
+  } catch (e) {
+    // iPhone Safari e navegadores que bloqueiam pop-up: vai por redirecionamento
+    if (["auth/popup-blocked", "auth/popup-closed-by-user", "auth/cancelled-popup-request", "auth/operation-not-supported-in-this-environment"].includes(e.code)
+        && e.code !== "auth/popup-closed-by-user") {
+      await auth.signInWithRedirect(provider);
+      return;
+    }
+    throw e;
+  }
+}
+async function depoisDoLogin() {
+  const pendente = LS.get("entradaPendente", null);
+  let perfil = null;
+  try { perfil = await dbGet(`usuarios/${S.user.uid}`); } catch (e) { /* sem internet: usa o guardado */ }
+  if (pendente && pendente.nome && pendente.regiaoNome) {
+    perfil = { nomeCompleto: pendente.nome, email: S.user.email || "", regiaoId: pendente.regiaoId, regiaoNome: pendente.regiaoNome, atualizadoEm: Date.now() };
+    await dbSet(`usuarios/${S.user.uid}`, perfil);
+    LS.del("entradaPendente");
+  } else if (!perfil) {
+    const guardado = LS.get("perfil", null);
+    if (guardado && guardado.uid === S.user.uid) perfil = guardado.perfil;
+  }
+  if (!perfil || !perfil.regiaoId) { telaEntrada(); return; }
+  S.perfil = perfil;
+  LS.set("perfil", { uid: S.user.uid, perfil });
+  try {
+    const dono = await dbGet("config/dono");
+    S.ehDono = !!(dono && dono.uid === S.user.uid);
+  } catch (e) { S.ehDono = false; }
+  await carregarRegiao();
+  mostrarAvisoNotif(); sincronizarAssinaturaPush();
+  if (S.pendenteTime) { const p = S.pendenteTime; S.pendenteTime = null; telaJogador(p.codigo); }
+  else { telaInicio(); mostrarNovidadesSeAtualizou(); }
+}
+
+/* ---------------- região: conteúdo da central ---------------- */
+async function carregarRegiao() {
+  const id = S.perfil.regiaoId;
+  let doc = null;
+  try { doc = await dbGet(`regioes/${id}`); } catch (e) { registrarErro("inicio", "ler região: " + (e.message || e)); }
+  S.regiao = doc || { nome: S.perfil.regiaoNome, mensagem: "", mensagemTs: 0, mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0, vagas: {}, liderUid: "", liderNome: "", bannerVersao: 0, carrosselVersoes: [] };
+  S.banner = null; S.carrossel = [];
+  try {
+    if (S.regiao.bannerVersao) {
+      const img = await dbGet(`regioes/${id}/imagens/banner`);
+      if (img && img.base64) S.banner = "data:image/jpeg;base64," + img.base64;
+    }
+    const versoes = S.regiao.carrosselVersoes || [];
+    for (let i = 0; i < Math.min(versoes.length, MAX_CARROSSEL); i++) {
+      if (!versoes[i]) continue;
+      const img = await dbGet(`regioes/${id}/imagens/car${i}`);
+      if (img && img.base64) S.carrossel.push("data:image/jpeg;base64," + img.base64);
+    }
+  } catch (e) { registrarErro("inicio", "ler imagens: " + (e.message || e)); }
+  const vista = LS.get("msgVistaTs", 0), vistaAdm = LS.get("msgAdmVistaTs", 0);
+  const novaLider = !!(S.regiao.mensagem && S.regiao.mensagemTs > vista);
+  const novaAdm = !!(S.regiao.mensagemAdm && S.regiao.mensagemAdmTs > vistaAdm);
+  $("#sino-ponto").hidden = !(novaLider || novaAdm);
+  // pop-up de recado novo: vale para a mensagem do líder E a do ADM
+  // (na primeira visita, sem carimbo guardado, não estoura pop-up)
+  if ((novaLider && vista > 0) || (novaAdm && vistaAdm > 0)) mostrarPopRecado();
+}
+function assinaturaAdm(nome) { return "ADM • " + ((nome || "").trim() || "administrador"); }
+function mostrarPopRecado() {
+  const r = S.regiao || {};
+  const partes = [];
+  if (r.mensagem) partes.push(`<strong>Mensagem do líder</strong><p style="margin-top:4px">${esc(r.mensagem)}</p>`);
+  if (r.mensagemAdm) partes.push(`<strong style="display:block;margin-top:${partes.length ? 12 : 0}px">Mensagem do ADM</strong>
+    <div class="mini" style="color:var(--cinza)">${esc(assinaturaAdm(r.mensagemAdmNome))}</div>
+    <p style="margin-top:4px">${esc(r.mensagemAdm)}</p>`);
+  if (!partes.length) return;
+  const pop = $("#pop-recado");
+  pop.innerHTML = partes.join("") +
+    `<button class="btn pequeno" style="margin-top:10px" onclick="document.querySelector('#pop-recado').classList.remove('mostrar')">Entendi</button>`;
+  pop.hidden = false;
+  requestAnimationFrame(() => pop.classList.add("mostrar"));
+  if (r.mensagemTs) LS.set("msgVistaTs", r.mensagemTs);
+  if (r.mensagemAdmTs) LS.set("msgAdmVistaTs", r.mensagemAdmTs);
+  $("#sino-ponto").hidden = true;
+}
+
+/* "O que tem de novo": ao entrar depois de atualizar, mensagenzinha
+   resumida do que mudou, uma vez por versão. Na primeira visita só
+   guarda a versão, sem mostrar nada. */
+function mostrarNovidadesSeAtualizou() {
+  const vista = LS.get("versaoVista", null);
+  if (vista === VERSAO_SITE) return;
+  LS.set("versaoVista", VERSAO_SITE);   // marca já: mostra uma vez só
+  if (vista === null) return;           // primeira visita: sem aviso
+  abrirModal(`
+    <h2>O que tem de novo 🎉</h2>
+    <p class="sub">Novidades da versão 1.8:</p>
+    <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
+      <li><strong>Jogadores por modalidade</strong> resumidos na administração: toque para abrir e ajustar as vagas.</li>
+      <li><strong>Mensagem do ADM</strong> logo abaixo da mensagem do líder, assinada com o nome de quem mandou.</li>
+      <li>Quem tem <strong>menos de 18 anos</strong> recebe o aviso para pegar a ficha de autorização dos pais com o líder da região.</li>
+      <li>Baixe o <strong>aplicativo atualizado (versão 1.8)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
+    </ul>
+    <button class="btn" onclick="fecharModal()">Entendi</button>`);
+}
+
+/* Menor de 18: a inscrição conclui normalmente; depois aparece o aviso
+   para pegar a ficha de autorização dos pais com o líder da região
+   (nome do líder na mensagem quando conhecido). */
+function ehMenorIdade(pessoa) {
+  const idade = window.PdfInscricoes.idadeValida(pessoa && pessoa.idade);
+  return idade !== null && idade < 18;
+}
+function mostrarAvisoMenor(idade, regiaoNome) {
+  if (!(idade < 18)) return false;
+  const lider = (S.regiao && regiaoNome === S.perfil.regiaoNome && S.regiao.liderNome)
+    ? `o líder da sua região, <strong>${esc(S.regiao.liderNome)}</strong>,`
+    : `o líder da sua região${regiaoNome ? " (" + esc(regiaoNome) + ")" : ""}`;
+  abrirModal(`
+    <h2>Inscrição concluída! ⚠️</h2>
+    <p class="sub">Como você tem <strong>${idade} anos</strong> (menor de 18), procure ${lider}
+      para pegar a <strong>ficha de autorização dos pais</strong> (ou do responsável).
+      Ela precisa ser assinada e entregue para você poder jogar.</p>
+    <button class="btn" onclick="fecharModal()">Entendi</button>`);
+  return true;
+}
+
+/* Aviso de nova atualização do app: central guarda a versão mais nova
+   (config/versaoApp); se for maior que a anunciada aqui, avisa com link. */
+function versaoMaior(nova, atual) {
+  const a = String(nova || "").split("."), b = String(atual || "").split(".");
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = parseInt(a[i] || "0", 10) || 0, y = parseInt(b[i] || "0", 10) || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+async function conferirAtualizacaoApp() {
+  try {
+    const va = await dbGet("config/versaoApp");
+    if (!va || !versaoMaior(va.versao, VERSAO_APP_ATUAL)) return;
+    if (S.telaAtual !== "inicio" || $("#aviso-atualizacao")) return;
+    const link = va.link || "https://github.com/caioalmeida555-eng/esportes-fju-app/releases/latest";
+    const div = document.createElement("div");
+    div.className = "cartao"; div.id = "aviso-atualizacao";
+    div.innerHTML = `<h2>🔔 Nova atualização do aplicativo</h2>
+      <p class="sub">Saiu a versão ${esc(va.versao)} do Esportes FJU para Android.</p>
+      <a class="btn" style="display:block;text-align:center;text-decoration:none" href="${esc(link)}">Baixar a atualização</a>`;
+    tela.prepend(div);
+  } catch (e) { /* sem aviso se a central não responder */ }
+}
+
+/* Carrossel automático: troca a cada 4 segundos, infinito (volta ao
+   começo). Pausa enquanto a pessoa arrasta e RETOMA depois — inclusive
+   quando o navegador cancela o toque ao rolar a página (pointercancel),
+   que era o que matava o avanço automático na v1.5/site-1.7: o
+   pointerdown parava o relógio e o pointerup nunca chegava. */
+let carrosselTimer = null;
+function iniciarCarrosselAutomatico(car) {
+  if (carrosselTimer) { clearTimeout(carrosselTimer); carrosselTimer = null; }
+  const total = car ? car.children.length : 0;
+  if (!car || total <= 1) return;
+  let idx = 0;
+  const passo = () => car.firstElementChild.offsetWidth + 12;
+  const agendar = () => {
+    if (carrosselTimer) clearTimeout(carrosselTimer);
+    carrosselTimer = setTimeout(avancar, 4000);
+  };
+  const avancar = () => {
+    if (S.telaAtual !== "inicio" || !document.body.contains(car)) {
+      carrosselTimer = null; return;
+    }
+    idx = (idx + 1) % total;
+    car.scrollTo({ left: idx * passo(), behavior: "smooth" });
+    agendar();
+  };
+  const pausar = () => {
+    if (carrosselTimer) { clearTimeout(carrosselTimer); carrosselTimer = null; }
+  };
+  const retomar = () => {
+    idx = Math.max(0, Math.min(total - 1, Math.round(car.scrollLeft / passo())));
+    agendar();
+  };
+  car.addEventListener("pointerdown", pausar);
+  car.addEventListener("pointerup", retomar);
+  car.addEventListener("pointercancel", retomar);
+  car.addEventListener("touchend", retomar, { passive: true });
+  car.addEventListener("touchcancel", retomar, { passive: true });
+  agendar();
+}
+
+/* ---------------- tela inicial ---------------- */
+function telaInicio() {
+  S.telaAtual = "inicio"; mostrarTopo(true);
+  const r = S.regiao || {};
+  const bannerHtml = S.banner
+    ? `<div class="banner"><img src="${S.banner}" alt="Banner do evento"></div>`
+    : `<div class="banner"><div class="banner-vazio"><img src="icons/logo.png" alt="">
+         <strong>CAMPEONATO<br>FJU</strong><span>O banner do evento aparece aqui</span></div></div>`;
+  const msgHtml = r.mensagem ? `
+    <div class="cartao msg-lider">
+      <div class="avatar">${r.liderFoto ? `<img src="data:image/jpeg;base64,${r.liderFoto}" alt="">` : "L"}</div>
+      <div><h2>Mensagem do líder</h2><div class="hora">${esc(horaMensagem(r.mensagemTs))}</div>
+      <p class="texto">${esc(r.mensagem)}</p></div>
+    </div>` : "";
+  const msgAdmHtml = r.mensagemAdm ? `
+    <div class="cartao msg-lider msg-adm">
+      <div class="avatar">${esc(((r.mensagemAdmNome || "A").trim()[0] || "A").toUpperCase())}</div>
+      <div><h2>Mensagem do ADM</h2>
+      <div class="assinatura">${esc(assinaturaAdm(r.mensagemAdmNome))}</div>
+      <div class="hora">${esc(horaMensagem(r.mensagemAdmTs))}</div>
+      <p class="texto">${esc(r.mensagemAdm)}</p></div>
+    </div>` : "";
+  const carHtml = S.carrossel.length ? `
+    <div class="carrossel" id="carrossel">${S.carrossel.map(src => `<figure><img src="${src}" alt="Foto do evento" loading="lazy"></figure>`).join("")}</div>
+    <div class="pontinhos" id="pontinhos">${S.carrossel.map((_, i) => `<span class="${i === 0 ? "ativo" : ""}"></span>`).join("")}</div>`
+    : `<div class="carrossel-vazio">As fotos dos eventos aparecem aqui.</div>`;
+  const linkGrupo = normalizarLinkGrupoWhatsApp(r.linkWhatsApp);
+  const grupoHtml = linkGrupo ? `
+    <div style="padding:4px 16px 0">
+      <a class="btn" href="${esc(linkGrupo)}" target="_blank" rel="noopener noreferrer"
+         style="text-decoration:none">Entrar no grupo do WhatsApp</a>
+    </div>` : "";
+  tela.innerHTML = `
+    ${bannerHtml}
+    ${msgHtml}
+    ${msgAdmHtml}
+    ${grupoHtml}
+    <h2 class="secao-titulo">Carrossel de imagens</h2>
+    ${carHtml}
+    <h2 class="secao-titulo">Modalidades</h2>
+    <p class="secao-sub">Toque numa modalidade para se inscrever</p>
+    <div class="grade-modalidades">
+      ${window.MODALIDADES.map(m => `
+        <button class="modalidade" data-modalidade="${esc(m.nome)}">
+          <span class="circulo-icone">${m.svg}</span>
+          <strong>${esc(m.nome)}</strong>
+          <span>${vagasDe(m.nome)} no time</span>
+        </button>`).join("")}
+    </div>
+    <div class="cartao" style="margin-top:16px">
+      <h2>Já tem o código de um time?</h2>
+      <p class="sub">Digite o código que o capitão compartilhou para entrar no time dele.</p>
+      <input class="campo" id="ini-codigo" placeholder="Ex.: ABC234" style="text-transform:uppercase" maxlength="6">
+      <button class="btn claro" id="ini-entrar-time">Entrar no time</button>
+    </div>`;
+  tela.querySelectorAll("[data-modalidade]").forEach(b => b.onclick = () => telaCapitao(b.dataset.modalidade));
+  $("#ini-entrar-time").onclick = () => {
+    const cod = $("#ini-codigo").value.trim().toUpperCase();
+    if (cod.length < 4) { toast("Digite o código do time."); return; }
+    telaJogador(cod);
+  };
+  const car = $("#carrossel");
+  if (car) {
+    car.onscroll = () => {
+      const i = Math.round(car.scrollLeft / (car.firstElementChild.offsetWidth + 12));
+      $("#pontinhos").querySelectorAll("span").forEach((p, j) => p.classList.toggle("ativo", j === i));
+    };
+    iniciarCarrosselAutomatico(car);
+  }
+  conferirAtualizacaoApp();
+  window.scrollTo(0, 0);
+}
+
+/* ---------------- inscrições ---------------- */
+function faixa(titulo, sub, selo) {
+  return `<div class="faixa"><button type="button" class="seta-voltar" aria-label="Voltar" title="Voltar" onclick="voltarSite()">←</button><div class="cresce"><h2>${esc(titulo)}</h2><p>${esc(sub)}</p></div>${selo ? `<span class="selo">${esc(selo)}</span>` : ""}</div>`;
+}
+function telaCapitao(modalidade) {
+  S.modalidadeAtual = modalidade;
+  S.telaAtual = "inscCapitao"; mostrarTopo(true);
+  const vagas = vagasDe(modalidade);
+  tela.innerHTML = `
+    ${faixa("Capitão de " + modalidade, "Crie seu time e convide os jogadores")}
+    <div class="cartao">
+      <p class="sub">Time com até <strong>${vagas} jogadores</strong>, contando os reservas.</p>
+      <label class="rotulo" for="cap-time">Nome do time</label>
+      <input class="campo" id="cap-time" placeholder="Ex.: Guerreiros da Fé" maxlength="80">
+      <label class="rotulo" for="cap-nome">Seu nome (capitão)</label>
+      <input class="campo" id="cap-nome" placeholder="Seu nome completo" value="${esc(S.perfil.nomeCompleto || "")}">
+      <label class="rotulo" for="cap-idade">Sua idade</label>
+      <input class="campo" id="cap-idade" type="number" min="5" max="99" step="1" required placeholder="Ex.: 19" inputmode="numeric" autocomplete="off">
+      <label class="rotulo">Cidade/região</label>
+      <div id="cap-cidade"></div>
+      <label class="rotulo" for="cap-whats">WhatsApp válido</label>
+      <input class="campo" id="cap-whats" placeholder="(83) 9 9999-9999" inputmode="tel" autocomplete="tel">
+      <p class="erro-txt" id="cap-erro" hidden></p>
+      <button class="btn" id="cap-criar">Criar time e me inscrever</button>
+      <button class="btn branco" id="cap-voltar">Voltar</button>
+    </div>`;
+  const seletor = seletorCidade(S.perfil.regiaoNome);
+  $("#cap-cidade").appendChild(seletor.el);
+  $("#cap-voltar").onclick = telaInicio;
+  $("#cap-criar").onclick = async ev => {
+    const nomeTime = $("#cap-time").value.trim(), nome = $("#cap-nome").value.trim(), whats = $("#cap-whats").value.trim();
+    const idade = window.PdfInscricoes.idadeValida($("#cap-idade").value);
+    const erro = $("#cap-erro");
+    const falhar = msg => { erro.hidden = false; erro.textContent = msg; };
+    if (nomeTime.length < 2) return falhar("Escreva o nome do time.");
+    if (nome.length < 2) return falhar("Escreva seu nome.");
+    if (idade === null) return falhar("Coloque sua idade (de 5 a 99 anos).");
+    if (!seletor.valor) return falhar("Escolha a cidade/região.");
+    if (!whatsappValido(whats)) return falhar("WhatsApp inválido. Confira o DDD e o número.");
+    ev.target.disabled = true; ev.target.textContent = "Criando na central…";
+    const regiaoId = idRegiao(seletor.valor), codigo = gerarCodigo(6), agora = Date.now();
+    try {
+      await dbBatch([
+        { tipo: "set", path: `regioes/${regiaoId}/times/${codigo}`, dados: {
+            modalidade, nomeTime, regiaoNome: seletor.valor,
+            capitao: { nome, idade, igreja: "", whats: whatsappFormatado(whats) },
+            jogadores: [], vagas, criadoPorUid: S.user.uid, criadoEm: agora, atualizadoEm: agora } },
+        { tipo: "set", path: `regioes/${regiaoId}/timesPublicos/${codigo}`, dados: {
+            modalidade, nomeTime, capitaoNome: nome, membros: 1, vagas, atualizadoEm: agora } },
+      ]);
+      telaConvite(codigo, nomeTime, modalidade, regiaoId, seletor.valor);
+      mostrarAvisoMenor(idade, seletor.valor);
+    } catch (e) {
+      registrarErro("inscCapitao", "criar time: " + (e.code || "") + " " + (e.message || e));
+      ev.target.disabled = false; ev.target.textContent = "Criar time e me inscrever";
+      falhar("Não consegui criar o time na central. Confira a internet e tente de novo.");
+    }
+  };
+  window.scrollTo(0, 0);
+}
+function linkConvite(codigo, regiaoId) {
+  return `${location.origin}${location.pathname}?time=${codigo}&regiao=${encodeURIComponent(regiaoId)}`;
+}
+function telaConvite(codigo, nomeTime, modalidade, regiaoId, regiaoNome) {
+  S.conviteAtual = [codigo, nomeTime, modalidade, regiaoId, regiaoNome];
+  S.telaAtual = "convite"; mostrarTopo(true);
+  const link = linkConvite(codigo, regiaoId);
+  tela.innerHTML = `
+    ${faixa("Time criado!", nomeTime + " • " + modalidade)}
+    <div class="cartao">
+      <p class="sub">Compartilhe o link ou o código com os jogadores do seu time. Cada um faz a própria inscrição.</p>
+      <div class="codigo-time">${esc(codigo)}</div>
+      <input class="campo" id="conv-link" readonly value="${esc(link)}">
+      <button class="btn" id="conv-compartilhar">Compartilhar convite</button>
+      <button class="btn claro" id="conv-copiar">Copiar link</button>
+      <button class="btn branco" id="conv-inicio">Voltar ao início</button>
+    </div>`;
+  $("#conv-compartilhar").onclick = async () => {
+    const texto = `Entre no meu time ${nomeTime} (${modalidade}) no Esportes FJU! Código: ${codigo}`;
+    if (navigator.share) { try { await navigator.share({ title: "Esportes FJU", text: texto, url: link }); } catch (e) {} }
+    else { await navigator.clipboard.writeText(texto + "\n" + link); toast("Convite copiado!"); }
+  };
+  $("#conv-copiar").onclick = async () => { await navigator.clipboard.writeText(link); toast("Link copiado!"); };
+  $("#conv-inicio").onclick = telaInicio;
+}
+async function telaJogador(codigo) {
+  S.codigoJogadorAtual = codigo;
+  S.telaAtual = "inscJogador"; mostrarTopo(true);
+  tela.innerHTML = `<div class="carregando">Procurando o time ${esc(codigo)}…</div>`;
+  const regiaoId = S.perfil.regiaoId;
+  let pub = null;
+  try { pub = await dbGet(`regioes/${regiaoId}/timesPublicos/${codigo}`); } catch (e) {}
+  if (!pub) {
+    tela.innerHTML = `${faixa("Time não encontrado", "Confira o código e a cidade")}
+      <div class="cartao"><p class="sub">Não achei um time com o código <strong>${esc(codigo)}</strong> em ${esc(S.perfil.regiaoNome)}. O código precisa ser da mesma cidade do time.</p>
+      <button class="btn" onclick="telaInicio()">Voltar ao início</button></div>`;
+    return;
+  }
+  const vagas = pub.vagas || vagasDe(pub.modalidade);
+  const lotado = (pub.membros || 1) >= vagas;
+  tela.innerHTML = `
+    ${faixa(pub.nomeTime, pub.modalidade + " • capitão " + (pub.capitaoNome || ""))}
+    <div class="cartao">
+      <p class="sub"><strong>${pub.membros || 1} de ${vagas}</strong> vagas preenchidas, contando os reservas.</p>
+      ${lotado ? `<p class="erro-txt">Este time já lotou.</p>` : `
+      <label class="rotulo" for="jog-nome">Seu nome</label>
+      <input class="campo" id="jog-nome" placeholder="Seu nome completo" value="${esc(S.perfil.nomeCompleto || "")}">
+      <label class="rotulo" for="jog-idade">Sua idade</label>
+      <input class="campo" id="jog-idade" type="number" min="5" max="99" step="1" required placeholder="Ex.: 19" inputmode="numeric" autocomplete="off">
+      <label class="rotulo">Cidade/região</label>
+      <div id="jog-cidade"></div>
+      <label class="rotulo" for="jog-whats">WhatsApp válido</label>
+      <input class="campo" id="jog-whats" placeholder="(83) 9 9999-9999" inputmode="tel" autocomplete="tel">
+      <p class="erro-txt" id="jog-erro" hidden></p>
+      <button class="btn" id="jog-confirmar">Confirmar minha inscrição</button>`}
+      <button class="btn branco" id="jog-voltar">Voltar</button>
+    </div>`;
+  $("#jog-voltar").onclick = telaInicio;
+  if (lotado) return;
+  const seletor = seletorCidade(S.perfil.regiaoNome);
+  $("#jog-cidade").appendChild(seletor.el);
+  $("#jog-confirmar").onclick = async ev => {
+    const nome = $("#jog-nome").value.trim(), whats = $("#jog-whats").value.trim();
+    const idade = window.PdfInscricoes.idadeValida($("#jog-idade").value);
+    const erro = $("#jog-erro");
+    const falhar = msg => { erro.hidden = false; erro.textContent = msg; };
+    if (nome.length < 2) return falhar("Escreva seu nome.");
+    if (idade === null) return falhar("Coloque sua idade (de 5 a 99 anos).");
+    if (!whatsappValido(whats)) return falhar("WhatsApp inválido. Confira o DDD e o número.");
+    if (!seletor.valor) return falhar("Escolha a cidade/região.");
+    ev.target.disabled = true; ev.target.textContent = "Confirmando na central…";
+    const agora = Date.now();
+    try {
+      await dbBatch([
+        { tipo: "arrayUnion", path: `regioes/${regiaoId}/times/${codigo}`, campo: "jogadores",
+          valor: { nome, idade, igreja: "", whats: whatsappFormatado(whats), regiao: seletor.valor || S.perfil.regiaoNome, criadoEm: agora },
+          dados: { atualizadoEm: agora } },
+        { tipo: "increment", path: `regioes/${regiaoId}/timesPublicos/${codigo}`, campo: "membros", valor: 1, dados: { atualizadoEm: agora } },
+      ]);
+      toast(`Inscrição confirmada no time ${pub.nomeTime}!`);
+      telaInicio();
+      mostrarAvisoMenor(idade, S.perfil.regiaoNome);
+    } catch (e) {
+      registrarErro("inscJogador", "entrar no time: " + (e.code || "") + " " + (e.message || e));
+      ev.target.disabled = false; ev.target.textContent = "Confirmar minha inscrição";
+      falhar("Não consegui confirmar na central. O time pode ter lotado; confira e tente de novo.");
+    }
+  };
+  window.scrollTo(0, 0);
+}
+
+/* ---------------- administração: acesso ---------------- */
+async function papelAtual() {
+  if (S.ehDono) { S.nomeAdm = ""; return "dono"; }
+  if (S.regiao && S.regiao.liderUid === S.user.uid) { S.nomeAdm = ""; return "lider"; }
+  try {
+    const sessao = await dbGet(`regioes/${S.perfil.regiaoId}/sessoesAdm/${S.user.uid}`);
+    if (sessao) {
+      // nome p/ assinar a mensagem do ADM: o guardado neste aparelho
+      // (confere pela chave) ou, na falta, a chave da sessão enfeitada
+      const guardado = LS.get("nomeAdm", "");
+      S.nomeAdm = (guardado && slug(guardado) === sessao.nomeChave) ? guardado
+        : (sessao.nomeChave || "").split("-").filter(Boolean)
+            .map(p => p[0].toUpperCase() + p.slice(1)).join(" ");
+      return "adm";
+    }
+  } catch (e) {}
+  S.nomeAdm = "";
+  return null;
+}
+async function abrirAdministracao() {
+  const papel = await papelAtual();
+  if (papel) { S.papel = papel; telaAdmin(); return; }
+  const lembrado = lerLembrado("adm");
+  let nomeL = "", senhaL = "";
+  if (lembrado) { try { const o = JSON.parse(lembrado); nomeL = o.nome || ""; senhaL = o.senha || ""; } catch (e) {} }
+  abrirModal(`
+    <h2>Administração</h2>
+    <p class="sub">ADM: coloque o nome e a senha que o líder passou para você.</p>
+    <label class="rotulo" for="adm-nome">Nome do ADM</label>
+    <input class="campo" id="adm-nome" value="${esc(nomeL)}" autocomplete="username">
+    <label class="rotulo" for="adm-senha">Senha</label>
+    ${campoComOlhinho("adm-senha", `value="${esc(senhaL)}" autocomplete="current-password"`)}
+    <label class="lembrar"><input type="checkbox" id="adm-lembrar" ${lembrado ? "checked" : ""}> Lembrar minha senha neste aparelho</label>
+    <p class="erro-txt" id="adm-erro" hidden></p>
+    <button class="btn" id="adm-entrar">Entrar na administração</button>
+    <button class="btn claro" id="adm-lider">Sou o líder da região</button>
+    <button class="btn branco" id="adm-dono">Área do dono</button>`);
+  $("#adm-entrar").onclick = async ev => {
+    const nome = $("#adm-nome").value.trim(), senha = $("#adm-senha").value;
+    const erro = $("#adm-erro");
+    if (!nome || !senha) { erro.hidden = false; erro.textContent = "Coloque o nome e a senha do ADM."; return; }
+    ev.target.disabled = true; ev.target.textContent = "Conferindo na central…";
+    try {
+      const regiaoId = S.perfil.regiaoId;
+      await dbSet(`regioes/${regiaoId}/sessoesAdm/${S.user.uid}`, {
+        nomeChave: slug(nome), senhaHash: await senhaHashAdm(regiaoId, nome, senha), criadoEm: Date.now(),
+      });
+      if ($("#adm-lembrar").checked) guardarLembrado("adm", JSON.stringify({ nome, senha }));
+      else LS.del("lembrar_adm");
+      S.papel = "adm"; S.nomeAdm = nome; LS.set("nomeAdm", nome);
+      fecharModal(); telaAdmin();
+    } catch (e) {
+      registrarErro("admAcesso", "entrar ADM: " + (e.code || "") + " " + (e.message || e));
+      ev.target.disabled = false; ev.target.textContent = "Entrar na administração";
+      erro.hidden = false;
+      erro.textContent = "Nome ou senha não conferem, ou o acesso foi apagado pelo líder.";
+    }
+  };
+  $("#adm-lider").onclick = telaSouLider;
+  $("#adm-dono").onclick = telaCodigoDono;
+}
+function telaSouLider() {
+  const lembrado = lerLembrado("lider") || "";
+  abrirModal(`
+    <h2>Sou o líder da região</h2>
+    <p class="sub">Coloque o código de convite que o dono entregou para você. Ele só funciona uma vez.</p>
+    <label class="rotulo" for="lid-codigo">Código de líder</label>
+    ${campoComOlhinho("lid-codigo", `placeholder="FJU-XXXXXXXX" style="text-transform:uppercase" value="${esc(lembrado)}"`)}
+    <label class="lembrar"><input type="checkbox" id="lid-lembrar" ${lembrado ? "checked" : ""}> Lembrar minha senha neste aparelho</label>
+    <p class="erro-txt" id="lid-erro" hidden></p>
+    <button class="btn" id="lid-entrar">Registrar como líder</button>
+    <button class="btn branco" onclick="fecharModal()">Cancelar</button>`);
+  $("#lid-entrar").onclick = async ev => {
+    const codigo = $("#lid-codigo").value.trim().toUpperCase();
+    const erro = $("#lid-erro");
+    if (!codigo) { erro.hidden = false; erro.textContent = "Coloque o código de líder."; return; }
+    ev.target.disabled = true; ev.target.textContent = "Conferindo na central…";
+    const regiaoId = S.perfil.regiaoId, agora = Date.now();
+    try {
+      await dbUpdate(`regioes/${regiaoId}`, {
+        liderUid: S.user.uid, liderNome: S.perfil.nomeCompleto,
+        conviteHash: await hashConvite(codigo), atualizadoEm: agora, versao: agora,
+      });
+      try { await dbDelete(`regioes/${regiaoId}/privado/convite`); } catch (e) {}
+      try { await dbUpdate(`regioes/${regiaoId}`, { conviteHash: "" }); } catch (e) {}
+      if ($("#lid-lembrar").checked) guardarLembrado("lider", codigo); else LS.del("lembrar_lider");
+      S.regiao.liderUid = S.user.uid; S.regiao.liderNome = S.perfil.nomeCompleto;
+      S.papel = "lider"; fecharModal();
+      toast("Você agora é o líder de " + S.perfil.regiaoNome + "!");
+      telaAdmin();
+    } catch (e) {
+      registrarErro("souLider", "código de líder: " + (e.code || "") + " " + (e.message || e));
+      ev.target.disabled = false; ev.target.textContent = "Registrar como líder";
+      erro.hidden = false;
+      erro.textContent = "Código não confere, já foi usado ou a região já tem líder.";
+    }
+  };
+}
+function telaCodigoDono() {
+  const lembrado = lerLembrado("dono") || "";
+  abrirModal(`
+    <h2>Área do dono</h2>
+    <p class="sub">Coloque o código de dono para gerar códigos de líder e trocar líderes.</p>
+    <label class="rotulo" for="dono-codigo">Código de dono</label>
+    ${campoComOlhinho("dono-codigo", `style="text-transform:uppercase" value="${esc(lembrado)}"`)}
+    <label class="lembrar"><input type="checkbox" id="dono-lembrar" ${lembrado ? "checked" : ""}> Lembrar minha senha neste aparelho</label>
+    <p class="erro-txt" id="dono-erro" hidden></p>
+    <button class="btn" id="dono-entrar">Entrar na área do dono</button>
+    <button class="btn branco" onclick="fecharModal()">Cancelar</button>`);
+  $("#dono-entrar").onclick = async () => {
+    const codigo = $("#dono-codigo").value.trim().toUpperCase();
+    if (await sha256(codigo) !== DONO_HASH) {
+      const erro = $("#dono-erro"); erro.hidden = false; erro.textContent = "Código de dono não confere.";
+      return;
+    }
+    if ($("#dono-lembrar").checked) guardarLembrado("dono", codigo); else LS.del("lembrar_dono");
+    fecharModal(); telaDono();
+  };
+}
+
+/* ---------------- imagens: compressão no navegador ---------------- */
+function comprimirImagem(arquivo, maxLarg, maxAlt) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(arquivo);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let { width: w, height: h } = img;
+      const escala = Math.min(1, maxLarg / w, maxAlt / h);
+      w = Math.round(w * escala); h = Math.round(h * escala);
+      const canvas = document.createElement("canvas");
+      canvas.width = w; canvas.height = h;
+      canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+      let qualidade = 0.85, dataUrl = canvas.toDataURL("image/jpeg", qualidade);
+      while (dataUrl.length > 500000 && qualidade > 0.35) {
+        qualidade -= 0.1;
+        dataUrl = canvas.toDataURL("image/jpeg", qualidade);
+      }
+      resolve({ dataUrl, base64: dataUrl.split(",")[1] });
+    };
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+/* Foto de perfil: recorte quadrado central, 256x256, JPEG leve (base64
+   pequeno guardado no perfil; a do líder também vai para o cartão do
+   recado de toda a região). */
+function comprimirFotoPerfil(arquivo) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(arquivo);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const lado = Math.min(img.width, img.height);
+      const canvas = document.createElement("canvas");
+      canvas.width = 256; canvas.height = 256;
+      canvas.getContext("2d").drawImage(img,
+        (img.width - lado) / 2, (img.height - lado) / 2, lado, lado, 0, 0, 256, 256);
+      let qualidade = 0.82, dataUrl = canvas.toDataURL("image/jpeg", qualidade);
+      while (dataUrl.length > 60000 && qualidade > 0.4) {
+        qualidade -= 0.1;
+        dataUrl = canvas.toDataURL("image/jpeg", qualidade);
+      }
+      resolve(dataUrl.split(",")[1]);
+    };
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+async function salvarFotoPerfil(base64) {
+  S.perfil.fotoPerfil = base64;
+  await dbUpdate(`usuarios/${S.user.uid}`, { fotoPerfil: base64, atualizadoEm: Date.now() });
+  if (S.regiao && S.regiao.liderUid === S.user.uid) {
+    await dbUpdate(`regioes/${S.perfil.regiaoId}`, { liderFoto: base64, atualizadoEm: Date.now() });
+    S.regiao.liderFoto = base64;
+  }
+  LS.set("perfil", { uid: S.user.uid, perfil: S.perfil });
+  mostrarTopo(true);
+}
+function escolherImagem(maxLarg, maxAlt, aoEscolher) {
+  const input = document.createElement("input");
+  input.type = "file"; input.accept = "image/*";
+  input.onchange = async () => {
+    if (!input.files[0]) return;
+    try { aoEscolher(await comprimirImagem(input.files[0], maxLarg, maxAlt)); }
+    catch (e) { registrarErro(S.telaAtual, "comprimir imagem: " + (e.message || e)); toast("Não consegui ler essa imagem."); }
+  };
+  input.click();
+}
+
+/* ---------------- administração ---------------- */
+function telaAdmin() {
+  S.telaAtual = "admin"; mostrarTopo(true);
+  const r = S.regiao, papel = S.papel || "adm";
+  const selo = papel === "lider" ? "LÍDER" : papel === "dono" ? "DONO" : "ADM";
+  tela.innerHTML = `
+    ${faixa("Administração", S.perfil.regiaoNome, selo)}
+    <div class="cartao">
+      <h2>Banner do evento</h2>
+      <p class="sub">Aparece em pé, inteiro, no topo da tela inicial.</p>
+      ${S.banner ? `<img class="previa-img previa-banner" src="${S.banner}" alt="Banner atual">` : `<p class="sub">Ainda não há banner.</p>`}
+      <div id="adm-banner-previa"></div>
+      <div class="linha-botoes">
+        <button class="btn pequeno" id="adm-banner-trocar">Trocar</button>
+        <button class="btn pequeno perigo" id="adm-banner-apagar">Apagar</button>
+      </div>
+    </div>
+    <div class="cartao">
+      <h2>Mensagens para a região</h2>
+      <p class="sub">Dois recados fixos na tela inicial: o do líder em cima e o do ADM logo abaixo, assinado.</p>
+      <p style="margin-top:10px"><strong>Mensagem do líder</strong></p>
+      ${r.mensagem ? `<p>${esc(r.mensagem)}</p>` : `<p class="sub">Nenhuma mensagem do líder ainda.</p>`}
+      ${papel === "adm"
+        ? `<p class="sub">Só o líder pode escrever ou remover a mensagem do líder. A sua vai no espaço do ADM, aqui embaixo.</p>`
+        : `<div class="linha-botoes">
+             <button class="btn pequeno" id="adm-msg-lider">${r.mensagem ? "Editar mensagem do líder" : "Escrever mensagem do líder"}</button>
+             ${r.mensagem ? `<button class="btn pequeno perigo" id="adm-msg-lider-remover">Remover</button>` : ""}
+           </div>`}
+      <p style="margin-top:14px"><strong>Mensagem do ADM</strong>${r.mensagemAdm ? ` <span class="mini" style="color:var(--cinza)">${esc(assinaturaAdm(r.mensagemAdmNome))}</span>` : ""}</p>
+      ${r.mensagemAdm ? `<p>${esc(r.mensagemAdm)}</p>` : `<p class="sub">Nenhuma mensagem do ADM ainda.</p>`}
+      ${papel === "adm"
+        ? (!r.mensagemAdm || slug(r.mensagemAdmNome || "") === slug(S.nomeAdm || "")
+            ? `<div class="linha-botoes">
+                 <button class="btn pequeno" id="adm-msg-adm">${r.mensagemAdm ? "Editar minha mensagem" : "Escrever minha mensagem"}</button>
+                 ${r.mensagemAdm ? `<button class="btn pequeno perigo" id="adm-msg-adm-remover">Remover</button>` : ""}
+               </div>`
+            : `<p class="sub">Esta mensagem é de ${esc(assinaturaAdm(r.mensagemAdmNome))}: só ele (ou o líder) pode editar ou remover.</p>`)
+        : (r.mensagemAdm
+            ? `<div class="linha-botoes"><button class="btn pequeno perigo" id="adm-msg-adm-remover">Remover mensagem do ADM</button></div>`
+            : "")}
+    </div>
+    <div class="cartao">
+      <h2>Grupo de WhatsApp da região</h2>
+      <p class="sub">Botão na tela inicial para entrar no grupo. Sem link, o botão não aparece para ninguém.</p>
+      ${normalizarLinkGrupoWhatsApp(r.linkWhatsApp) ? `<p><strong>Atual:</strong> ${esc(normalizarLinkGrupoWhatsApp(r.linkWhatsApp))}</p>` : ""}
+      <label class="rotulo" for="adm-grupo-link">Link de convite do grupo</label>
+      <input class="campo" id="adm-grupo-link" type="url" inputmode="url" autocomplete="off"
+             placeholder="https://chat.whatsapp.com/…" maxlength="200"
+             value="${esc(normalizarLinkGrupoWhatsApp(r.linkWhatsApp))}">
+      <div class="linha-botoes">
+        <button class="btn pequeno" id="adm-grupo-salvar">Salvar link</button>
+        ${normalizarLinkGrupoWhatsApp(r.linkWhatsApp) ? `<button class="btn pequeno perigo" id="adm-grupo-remover">Remover</button>` : ""}
+      </div>
+    </div>
+    <div class="cartao">
+      <h2>Carrossel</h2>
+      <p class="sub">Fotos de lado • ${S.carrossel.length} de ${MAX_CARROSSEL}</p>
+      <div id="adm-car-lista">
+        ${S.carrossel.map((src, i) => `
+          <div class="linha-item"><img class="thumb" src="${src}" alt="">
+            <span class="cresce">Imagem ${i + 1}</span>
+            <button class="btn pequeno perigo" data-remover-car="${i}">Remover</button></div>`).join("")}
+      </div>
+      <div id="adm-car-previa"></div>
+      <div class="linha-botoes"><button class="btn pequeno" id="adm-car-add">Adicionar imagens</button></div>
+    </div>
+    <div class="cartao">
+      <h2>Administradores</h2>
+      <p class="sub">Cada ADM tem nome e senha. Só o líder cria e apaga.</p>
+      <div class="linha-botoes">
+        <button class="btn pequeno" id="adm-novo-adm">Novo ADM</button>
+        <button class="btn pequeno claro" id="adm-apagar-adm">Apagar ADM</button>
+      </div>
+    </div>
+    <div class="cartao">
+      <h2>Inscrições recebidas</h2>
+      <p class="sub">Times e jogadores inscritos, separados por modalidade, com nome, idade e contato.</p>
+      <div class="linha-botoes">
+        <button class="btn pequeno" id="adm-inscricoes">Ver times</button>
+        <button class="btn pequeno claro" id="adm-pdf">Baixar PDF das inscrições</button>
+      </div>
+    </div>
+    <div class="cartao">
+      <button type="button" class="vagas-toggle" id="adm-vagas-toggle"
+              aria-expanded="false" aria-controls="adm-vagas-lista">
+        <span>Jogadores por modalidade</span>
+        <span class="vagas-toggle-acao" id="adm-vagas-acao">Mostrar ▾</span>
+      </button>
+      <div id="adm-vagas-lista" hidden>
+        <p class="sub" style="margin-top:10px">Quantidade contando os reservas. Toque numa modalidade para ajustar.</p>
+        ${window.MODALIDADES.map(m => `
+          <button class="btn claro" data-vagas="${esc(m.nome)}" style="text-align:left">
+            ${esc(m.nome)}: ${m.campo} em campo + reservas = ${vagasDe(m.nome)} no time</button>`).join("")}
+      </div>
+    </div>
+    <div class="cartao">
+      <h2>Registro de erros</h2>
+      <p class="sub">Falhas registradas neste aparelho e envio para a central de desenvolvimento.</p>
+      <div class="linha-botoes"><button class="btn pequeno claro" id="adm-erros">Ver registro de erros</button></div>
+    </div>
+    <button class="btn branco" id="adm-voltar">Voltar ao início</button>`;
+  $("#adm-voltar").onclick = telaInicio;
+  const ligarSe = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
+  ligarSe("#adm-msg-lider", () => escreverMensagem("lider"));
+  ligarSe("#adm-msg-lider-remover", () => removerMensagem("lider"));
+  ligarSe("#adm-msg-adm", () => escreverMensagem("adm"));
+  ligarSe("#adm-msg-adm-remover", () => removerMensagem("adm"));
+  $("#adm-vagas-toggle").onclick = () => {
+    const lista = $("#adm-vagas-lista"), abrir = lista.hidden;
+    lista.hidden = !abrir;
+    $("#adm-vagas-toggle").setAttribute("aria-expanded", String(abrir));
+    $("#adm-vagas-acao").textContent = abrir ? "Fechar ▴" : "Mostrar ▾";
+  };
+  const salvarLinkGrupo = async (link, botao) => {
+    if (botao) botao.disabled = true;
+    try {
+      const agora = Date.now();
+      await dbUpdate(`regioes/${S.perfil.regiaoId}`,
+        { linkWhatsApp: link, versao: agora, atualizadoEm: agora });
+      S.regiao.linkWhatsApp = link;
+      toast(link ? "Link do grupo salvo! O botão já aparece na tela inicial."
+                 : "Link do grupo removido.");
+      telaAdmin();
+    } catch (e) {
+      registrarErro("admin", "link do grupo: " + (e.code || "") + " " + (e.message || e));
+      if (botao) botao.disabled = false;
+      toast("Não consegui salvar. Confira a internet e o seu acesso.");
+    }
+  };
+  $("#adm-grupo-salvar").onclick = ev => {
+    const link = normalizarLinkGrupoWhatsApp($("#adm-grupo-link").value);
+    if (!link) {
+      toast("Esse link não é de grupo do WhatsApp. Cole o link que começa com chat.whatsapp.com.");
+      return;
+    }
+    salvarLinkGrupo(link, ev.target);
+  };
+  const btnRemoverGrupo = $("#adm-grupo-remover");
+  if (btnRemoverGrupo) btnRemoverGrupo.onclick = () =>
+    confirmar("Remover o link do grupo?",
+      "O botão de entrar no grupo some da tela inicial de todo mundo da região.",
+      () => salvarLinkGrupo("", btnRemoverGrupo));
+  $("#adm-inscricoes").onclick = () => telaInscricoesAdm(null);
+  $("#adm-pdf").onclick = ev => baixarPdfInscricoes(ev.target);
+  $("#adm-erros").onclick = telaErros;
+  const soLider = () => { if (papel === "adm") { toast("Só o líder cria e apaga administradores."); return false; } return true; };
+  $("#adm-novo-adm").onclick = () => { if (soLider()) telaAdms(); };
+  $("#adm-apagar-adm").onclick = () => { if (soLider()) telaAdms(); };
+  tela.querySelectorAll("[data-vagas]").forEach(b => b.onclick = () => ajustarVagas(b.dataset.vagas));
+  tela.querySelectorAll("[data-remover-car]").forEach(b => b.onclick = () => {
+    confirmar("Remover esta imagem?", "Ela sai do carrossel da tela inicial de todo mundo da região.", async () => {
+      S.carrossel.splice(parseInt(b.dataset.removerCar, 10), 1);
+      await publicarCarrossel();
+      telaAdmin();
+    });
+  });
+  $("#adm-banner-trocar").onclick = () => escolherImagem(900, 1200, img => {
+    $("#adm-banner-previa").innerHTML = `
+      <p class="sub" style="margin-top:12px">Prévia — é assim que vai ficar:</p>
+      <img class="previa-img previa-banner" src="${img.dataUrl}" alt="Prévia do banner">
+      <button class="btn" id="adm-banner-publicar">Publicar banner</button>`;
+    $("#adm-banner-publicar").onclick = async ev => {
+      ev.target.disabled = true; ev.target.textContent = "Publicando na central…";
+      try {
+        const agora = Date.now(), id = S.perfil.regiaoId;
+        await dbBatch([
+          { tipo: "set", path: `regioes/${id}/imagens/banner`, dados: { base64: img.base64, versao: agora, atualizadoEm: agora } },
+          { tipo: "update", path: `regioes/${id}`, dados: { bannerVersao: agora, versao: agora, atualizadoEm: agora } },
+        ]);
+        S.banner = img.dataUrl; S.regiao.bannerVersao = agora;
+        toast("Banner publicado!"); telaAdmin();
+      } catch (e) {
+        registrarErro("admin", "publicar banner: " + (e.code || "") + " " + (e.message || e));
+        ev.target.disabled = false; ev.target.textContent = "Publicar banner";
+        toast("Não consegui publicar. Confira a internet e o seu acesso.");
+      }
+    };
+  });
+  $("#adm-banner-apagar").onclick = () => {
+    if (!S.banner) { toast("Ainda não há banner para apagar."); return; }
+    confirmar("Apagar o banner?", "O banner sai da tela inicial de todo mundo da região.", async () => {
+      try {
+        const agora = Date.now(), id = S.perfil.regiaoId;
+        await dbBatch([
+          { tipo: "delete", path: `regioes/${id}/imagens/banner` },
+          { tipo: "update", path: `regioes/${id}`, dados: { bannerVersao: 0, versao: agora, atualizadoEm: agora } },
+        ]);
+        S.banner = null; S.regiao.bannerVersao = 0; toast("Banner apagado."); telaAdmin();
+      } catch (e) { registrarErro("admin", "apagar banner: " + (e.message || e)); toast("Não consegui apagar agora."); }
+    });
+  };
+  $("#adm-car-add").onclick = () => {
+    if (S.carrossel.length >= MAX_CARROSSEL) {
+      toast(`O carrossel já tem ${MAX_CARROSSEL} imagens, que é o máximo. Remova uma para colocar outra.`);
+      return;
+    }
+    escolherImagem(900, 900, img => {
+      $("#adm-car-previa").innerHTML = `
+        <p class="sub" style="margin-top:12px">Prévia — é assim que vai ficar:</p>
+        <img class="previa-img previa-car" src="${img.dataUrl}" alt="Prévia da imagem">
+        <button class="btn" id="adm-car-publicar">Publicar no carrossel</button>`;
+      $("#adm-car-publicar").onclick = async ev => {
+        ev.target.disabled = true; ev.target.textContent = "Publicando na central…";
+        S.carrossel.push(img.dataUrl);
+        if (await publicarCarrossel()) { toast("Imagem publicada!"); telaAdmin(); }
+        else { S.carrossel.pop(); ev.target.disabled = false; ev.target.textContent = "Publicar no carrossel"; }
+      };
+    });
+  };
+  window.scrollTo(0, 0);
+}
+async function publicarCarrossel() {
+  const id = S.perfil.regiaoId, agora = Date.now();
+  try {
+    const ops = S.carrossel.map((src, i) => ({
+      tipo: "set", path: `regioes/${id}/imagens/car${i}`,
+      dados: { base64: src.split(",")[1], versao: agora + i, atualizadoEm: agora },
+    }));
+    for (let i = S.carrossel.length; i < MAX_CARROSSEL; i++)
+      ops.push({ tipo: "delete", path: `regioes/${id}/imagens/car${i}` });
+    ops.push({ tipo: "update", path: `regioes/${id}`, dados: {
+      carrosselVersoes: S.carrossel.map((_, i) => agora + i), versao: agora, atualizadoEm: agora } });
+    await dbBatch(ops);
+    S.regiao.carrosselVersoes = S.carrossel.map((_, i) => agora + i);
+    return true;
+  } catch (e) {
+    registrarErro("admin", "publicar carrossel: " + (e.code || "") + " " + (e.message || e));
+    toast("Não consegui publicar na central. Confira a internet e o seu acesso.");
+    return false;
+  }
+}
+/* Dois espaços de mensagem: "lider" (só líder/dono escreve, edita e
+   remove) e "adm" (ADM escreve/edita/remove a própria, assinada com o
+   nome dele; líder/dono só remove a do ADM). Os controles já vêm
+   escondidos para quem não pode, e aqui a regra é conferida de novo. */
+function podeMexerMensagem(espaco, acao) {
+  const papel = S.papel || "";
+  if (espaco === "lider") return papel === "lider" || papel === "dono";
+  if (acao === "remover" && (papel === "lider" || papel === "dono")) return true;
+  if (papel !== "adm") return false;
+  const atual = S.regiao && S.regiao.mensagemAdm;
+  return !atual || slug(S.regiao.mensagemAdmNome || "") === slug(S.nomeAdm || "");
+}
+function escreverMensagem(espaco) {
+  if (!podeMexerMensagem(espaco, "escrever")) {
+    toast(espaco === "lider" ? "Só o líder pode escrever a mensagem do líder."
+                             : "Você não pode escrever neste espaço de mensagem.");
+    return;
+  }
+  const ehAdm = espaco === "adm";
+  abrirModal(`
+    <h2>${ehAdm ? "Mensagem do ADM" : "Mensagem do líder"}</h2>
+    <p class="sub">Vai como recado para todos de ${esc(S.perfil.regiaoNome)}${ehAdm ? ", assinada como " + esc(assinaturaAdm(S.nomeAdm)) : ""}.</p>
+    <textarea class="campo" id="msg-texto" rows="4" maxlength="1000" placeholder="Escreva o recado…">${esc((ehAdm ? S.regiao.mensagemAdm : S.regiao.mensagem) || "")}</textarea>
+    <button class="btn" id="msg-publicar">Publicar mensagem</button>
+    <button class="btn branco" onclick="fecharModal()">Cancelar</button>`);
+  $("#msg-publicar").onclick = async ev => {
+    const m = $("#msg-texto").value.trim();
+    if (!m) { toast("Escreva a mensagem primeiro."); return; }
+    ev.target.disabled = true; ev.target.textContent = "Publicando…";
+    const agora = Date.now();
+    try {
+      const camposMsg = ehAdm
+        ? { mensagemAdm: m, mensagemAdmNome: S.nomeAdm || "", mensagemAdmTs: agora, versao: agora, atualizadoEm: agora }
+        : { mensagem: m, mensagemTs: agora, versao: agora, atualizadoEm: agora };
+      if (!ehAdm && S.regiao && S.regiao.liderUid === S.user.uid) camposMsg.liderFoto = S.perfil.fotoPerfil || "";
+      await dbUpdate(`regioes/${S.perfil.regiaoId}`, camposMsg);
+      if (ehAdm) {
+        S.regiao.mensagemAdm = m; S.regiao.mensagemAdmNome = S.nomeAdm || ""; S.regiao.mensagemAdmTs = agora;
+        LS.set("msgAdmVistaTs", agora);
+      } else {
+        if (camposMsg.liderFoto !== undefined) S.regiao.liderFoto = camposMsg.liderFoto;
+        S.regiao.mensagem = m; S.regiao.mensagemTs = agora;
+        LS.set("msgVistaTs", agora);
+      }
+      fecharModal(); toast("Mensagem publicada!"); telaAdmin();
+    } catch (e) {
+      registrarErro("admin", "publicar mensagem: " + (e.code || "") + " " + (e.message || e));
+      ev.target.disabled = false; ev.target.textContent = "Publicar mensagem";
+      toast("Não consegui publicar. Confira a internet e o seu acesso.");
+    }
+  };
+}
+function removerMensagem(espaco) {
+  if (!podeMexerMensagem(espaco, "remover")) {
+    toast(espaco === "lider" ? "Só o líder pode remover a mensagem do líder."
+                             : "Você não pode remover esta mensagem.");
+    return;
+  }
+  const ehAdm = espaco === "adm";
+  confirmar(ehAdm ? "Remover a mensagem do ADM?" : "Remover a mensagem do líder?",
+    "Ela sai da tela inicial de todo mundo da região.", async () => {
+      const agora = Date.now();
+      try {
+        const campos = ehAdm
+          ? { mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0, versao: agora, atualizadoEm: agora }
+          : { mensagem: "", mensagemTs: 0, versao: agora, atualizadoEm: agora };
+        await dbUpdate(`regioes/${S.perfil.regiaoId}`, campos);
+        if (ehAdm) { S.regiao.mensagemAdm = ""; S.regiao.mensagemAdmNome = ""; S.regiao.mensagemAdmTs = 0; }
+        else { S.regiao.mensagem = ""; S.regiao.mensagemTs = 0; }
+        toast("Mensagem removida."); telaAdmin();
+      } catch (e) {
+        registrarErro("admin", "remover mensagem: " + (e.code || "") + " " + (e.message || e));
+        toast("Não consegui remover. Confira a internet e o seu acesso.");
+      }
+    });
+}
+function ajustarVagas(modalidade) {
+  const atual = vagasDe(modalidade);
+  abrirModal(`
+    <h2>${esc(modalidade)}</h2>
+    <p class="sub">Quantos jogadores no time, contando os reservas?</p>
+    <input class="campo" id="vagas-num" type="number" min="1" max="60" value="${atual}" inputmode="numeric">
+    <button class="btn" id="vagas-salvar">Salvar</button>
+    <button class="btn branco" onclick="fecharModal()">Cancelar</button>`);
+  $("#vagas-salvar").onclick = async ev => {
+    const n = parseInt($("#vagas-num").value, 10);
+    if (!n || n < 1 || n > 60) { toast("Coloque um número de 1 a 60."); return; }
+    ev.target.disabled = true;
+    const vagas = Object.assign({}, S.regiao.vagas || {}, { [modalidade]: n });
+    try {
+      await dbUpdate(`regioes/${S.perfil.regiaoId}`, { vagas, versao: Date.now(), atualizadoEm: Date.now() });
+      S.regiao.vagas = vagas; fecharModal(); toast("Vagas ajustadas!"); telaAdmin();
+    } catch (e) {
+      registrarErro("admin", "ajustar vagas: " + (e.message || e));
+      ev.target.disabled = false; toast("Não consegui salvar agora.");
+    }
+  };
+}
+
+/* ---------------- administradores (só o líder) ---------------- */
+async function telaAdms() {
+  S.telaAtual = "adms"; mostrarTopo(true);
+  tela.innerHTML = `<div class="carregando">Carregando administradores…</div>`;
+  let adms = [];
+  try { adms = (await dbList(`regioes/${S.perfil.regiaoId}/adms`)).filter(a => a.ativo !== false); }
+  catch (e) { registrarErro("adms", "listar ADMs: " + (e.message || e)); }
+  tela.innerHTML = `
+    ${faixa("Administradores", S.perfil.regiaoNome)}
+    <div class="cartao">
+      <h2>${adms.length} ${adms.length === 1 ? "administrador" : "administradores"}</h2>
+      <p class="sub">Apagar tira o acesso na hora. Esta lista com as senhas só o líder e o dono veem.</p>
+      ${adms.map(a => `
+        <div class="linha-item">
+          <div class="cresce"><strong>${esc(a.nome)}</strong><div class="mini">Senha: ${esc(a.senha)}</div></div>
+          <button class="btn pequeno claro" data-copiar-adm="${esc(a.senha)}">Copiar</button>
+          <button class="btn pequeno perigo" data-apagar-adm="${esc(a._id)}" data-nome="${esc(a.nome)}">Apagar</button>
+        </div>`).join("") || `<p class="sub">Nenhum ADM ainda. Crie o primeiro abaixo.</p>`}
+    </div>
+    <div class="cartao">
+      <h2>Novo administrador</h2>
+      <label class="rotulo" for="novo-adm-nome">Nome do ADM</label>
+      <input class="campo" id="novo-adm-nome" placeholder="Ex.: Carlos">
+      <label class="rotulo" for="novo-adm-senha">Senha dele</label>
+      ${campoComOlhinho("novo-adm-senha", `placeholder="Senha que você vai passar para ele"`)}
+      <button class="btn" id="novo-adm-criar">Adicionar administrador</button>
+    </div>
+    <button class="btn branco" id="adms-voltar">Voltar à administração</button>`;
+  ligarOlhinhos(tela);
+  $("#adms-voltar").onclick = () => voltarSite();
+  tela.querySelectorAll("[data-copiar-adm]").forEach(b => b.onclick = () =>
+    copiarTextoSite(b.dataset.copiarAdm));
+  tela.querySelectorAll("[data-apagar-adm]").forEach(b => b.onclick = () => {
+    confirmar("Apagar " + b.dataset.nome + "?", "Ele perde o acesso de administrador na hora.", async () => {
+      try {
+        await dbUpdate(`regioes/${S.perfil.regiaoId}/adms/${b.dataset.apagarAdm}`, { ativo: false, atualizadoEm: Date.now() });
+        toast("Administrador apagado."); telaAdms();
+      } catch (e) { registrarErro("adms", "apagar ADM: " + (e.message || e)); toast("Não consegui apagar agora."); }
+    });
+  });
+  $("#novo-adm-criar").onclick = async ev => {
+    const nome = $("#novo-adm-nome").value.trim(), senha = $("#novo-adm-senha").value;
+    if (nome.length < 2 || senha.length < 3) { toast("Coloque o nome e uma senha de pelo menos 3 caracteres."); return; }
+    ev.target.disabled = true;
+    const regiaoId = S.perfil.regiaoId;
+    try {
+      await dbSet(`regioes/${regiaoId}/adms/${slug(nome)}`, {
+        nome, senha, senhaHash: await senhaHashAdm(regiaoId, nome, senha), ativo: true, atualizadoEm: Date.now(),
+      });
+      abrirModal(`<h2>ADM ${esc(nome)} criado</h2>
+        <p class="sub">Nome: <strong>${esc(nome)}</strong><br>Senha: <strong>${esc(senha)}</strong></p>
+        <p class="sub">Toque em Copiar e envie a senha para ele.</p>
+        <button class="btn" id="novo-adm-copiar">Copiar</button>
+        <button class="btn branco" id="novo-adm-fechar">Fechar</button>`);
+      $("#novo-adm-copiar").onclick = () => copiarTextoSite(senha);
+      $("#novo-adm-fechar").onclick = () => { fecharModal(); telaAdms(); };
+    } catch (e) {
+      registrarErro("adms", "criar ADM: " + (e.message || e));
+      ev.target.disabled = false; toast("Não consegui criar agora.");
+    }
+  };
+  window.scrollTo(0, 0);
+}
+
+
+/* ---------------- PDF de inscrições (layout da prévia aprovada) ---------------- */
+let jspdfPromise = null;
+function carregarJsPdf() {
+  if (window.jspdf && window.jspdf.jsPDF) return Promise.resolve(window.jspdf.jsPDF);
+  if (!jspdfPromise) {
+    jspdfPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "js/jspdf.umd.min.js";   // jsPDF 2.5.2 (MIT), no próprio site
+      script.onload = () => resolve(window.jspdf.jsPDF);
+      script.onerror = () => { jspdfPromise = null; reject(new Error("não carregou o gerador de PDF")); };
+      document.head.appendChild(script);
+    });
+  }
+  return jspdfPromise;
+}
+function imagemParaDataUrl(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 330; canvas.height = 330;
+      canvas.getContext("2d").drawImage(img, 0, 0, 330, 330);
+      resolve(canvas.toDataURL("image/png"));
+    };
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+async function logoDataUrl() {
+  const resp = await fetch("icons/logo.png");
+  const blob = await resp.blob();
+  return new Promise((resolve, reject) => {
+    const leitor = new FileReader();
+    leitor.onload = () => resolve(leitor.result);
+    leitor.onerror = reject;
+    leitor.readAsDataURL(blob);
+  });
+}
+async function baixarPdfInscricoes(botao) {
+  const textoOriginal = botao ? botao.textContent : "";
+  if (botao) { botao.disabled = true; botao.textContent = "Gerando PDF…"; }
+  try {
+    const times = await dbList(`regioes/${S.perfil.regiaoId}/times`);
+    const grupos = window.PdfInscricoes.agrupar(times, window.MODALIDADES);
+    if (!grupos.length) {
+      toast("Ainda não há inscrições nesta região para gerar o PDF.");
+      return;
+    }
+    const [JsPDF, logo] = await Promise.all([carregarJsPdf(), logoDataUrl().catch(() => null)]);
+    const simbolos = {};
+    for (const grupo of grupos) {
+      const modalidade = window.MODALIDADES.find(m => m.nome === grupo.nome);
+      if (!modalidade) continue;
+      const svg = window.PdfInscricoes.svgSimbolo(modalidade);
+      const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+      try { simbolos[grupo.nome] = await imagemParaDataUrl(url); }
+      catch (e) { /* sem símbolo, o PDF sai mesmo assim */ }
+      URL.revokeObjectURL(url);
+    }
+    const hoje = new Date();
+    const data = hoje.toLocaleDateString("pt-BR",
+      { day: "numeric", month: "long", year: "numeric" });
+    const doc = window.PdfInscricoes.gerar(
+      { cidade: S.perfil.regiaoNome, data, modalidades: grupos, logo, simbolos }, JsPDF);
+    const iso = hoje.toISOString().slice(0, 10);
+    doc.save(`inscricoes-esportes-fju-${slug(S.perfil.regiaoNome)}-${iso}.pdf`);
+    toast("PDF das inscrições baixado!");
+  } catch (e) {
+    registrarErro("admInscricoes", "gerar PDF: " + (e.code || "") + " " + (e.message || e));
+    toast("Não consegui gerar o PDF. Confira a internet e o seu acesso e tente de novo.");
+  } finally {
+    if (botao) { botao.disabled = false; botao.textContent = textoOriginal; }
+  }
+}
+
+/* ---------------- inscrições na ADM ---------------- */
+async function telaInscricoesAdm(modalidadeFiltro) {
+  S.filtroInscAdmAtual = modalidadeFiltro;
+  S.telaAtual = "admInscricoes"; mostrarTopo(true);
+  tela.innerHTML = `<div class="carregando">Carregando inscrições…</div>`;
+  let times = [];
+  try { times = await dbList(`regioes/${S.perfil.regiaoId}/times`); }
+  catch (e) { registrarErro("admInscricoes", "listar times: " + (e.message || e)); }
+  let selecionada = modalidadeFiltro;
+  if (!selecionada) {
+    const comTime = window.MODALIDADES.find(m => times.some(t => t.modalidade === m.nome));
+    selecionada = comTime ? comTime.nome : window.MODALIDADES[0].nome;
+  }
+  const pessoa = (p, capitao) => `
+    <div class="linha-item pessoa-item">
+      <div class="cresce pessoa-dados">
+        <strong>${esc(p.nome)}</strong>
+        <span class="pessoa-idade">${esc(window.PdfInscricoes.textoIdade(p))}</span>
+        <span class="pessoa-contato">${esc(p.whats)}</span>
+        ${capitao ? `<span class="pessoa-capitao">CAPITÃO</span>` : ""}
+        ${ehMenorIdade(p) ? `<span class="pessoa-menor">MENOR DE 18</span>` : ""}
+      </div>
+      <a class="btn pequeno claro" style="text-decoration:none" target="_blank" rel="noopener"
+         href="https://wa.me/${whatsappDigitos(p.whats)}">WhatsApp</a>
+      <button class="btn pequeno" data-contato="${esc(p.nome)}|${esc(p.whats)}">+ Contatos</button>
+    </div>`;
+  const daModalidade = times.filter(t => t.modalidade === selecionada);
+  tela.innerHTML = `
+    ${faixa("Inscrições", "Separadas por modalidade")}
+    <div class="cartao">
+      <h2>PDF das inscrições</h2>
+      <p class="sub">Todas as modalidades com inscrições desta região, com nome, idade e contato de cada jogador.</p>
+      <div class="linha-botoes"><button class="btn pequeno" id="insc-pdf">Baixar PDF das inscrições</button></div>
+    </div>
+    ${window.MODALIDADES.map(m => {
+      const qtd = times.filter(t => t.modalidade === m.nome).length;
+      return `<button class="mod-linha ${m.nome === selecionada ? "sel" : ""}" data-mod="${esc(m.nome)}">
+        ${esc(m.nome)}<span class="qtd">${qtd} ${qtd === 1 ? "time" : "times"} ›</span></button>`;
+    }).join("")}
+    <h2 class="secao-titulo">${esc(selecionada)} — por time</h2>
+    ${daModalidade.map(t => {
+      const membros = 1 + (t.jogadores || []).length;
+      return `<div class="cartao">
+        <h2>${esc(t.nomeTime)}</h2>
+        <p class="sub">Capitão: ${esc(t.capitao && t.capitao.nome)} • ${membros} de ${t.vagas || vagasDe(selecionada)} vagas
+          • código ${esc(t._id)}</p>
+        ${pessoa(t.capitao, true)}
+        ${(t.jogadores || []).length ? `<p class="sub" style="margin-top:10px"><strong>Jogadores</strong></p>` +
+          t.jogadores.map(j => pessoa(j, false)).join("") : ""}
+      </div>`;
+    }).join("") || `<div class="cartao"><p class="sub">Nenhuma inscrição de ${esc(selecionada)} ainda nesta região.</p></div>`}
+    <button class="btn branco" id="insc-voltar">Voltar à administração</button>`;
+  tela.querySelectorAll("[data-mod]").forEach(b => b.onclick = () => telaInscricoesAdm(b.dataset.mod));
+  tela.querySelectorAll("[data-contato]").forEach(b => b.onclick = () => {
+    const [nome, whats] = b.dataset.contato.split("|");
+    salvarContato(nome, whats);
+  });
+  $("#insc-pdf").onclick = ev => baixarPdfInscricoes(ev.target);
+  $("#insc-voltar").onclick = telaAdmin;
+  window.scrollTo(0, 0);
+}
+function salvarContato(nome, whats) {
+  // baixa um cartão de contato (vCard) já preenchido: o celular oferece salvar
+  const vcard = ["BEGIN:VCARD", "VERSION:3.0", `FN:${nome}`, `TEL;TYPE=CELL:+${whatsappDigitos(whats)}`, "END:VCARD"].join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([vcard], { type: "text/vcard" }));
+  a.download = nome.replace(/[^\p{L}\p{N} ]/gu, "") + ".vcf";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast("Contato pronto para salvar: " + nome);
+}
+
+/* ---------------- registro de erros ---------------- */
+function telaErros() {
+  S.telaAtual = "erros"; mostrarTopo(true);
+  const lista = LS.get("erros", []);
+  tela.innerHTML = `
+    ${faixa("Registro de erros", "Falhas registradas neste aparelho")}
+    <div class="cartao">
+      <p class="sub">As falhas também são enviadas para a central de desenvolvimento para correção,
+        sem senha, sem código e sem WhatsApp de ninguém.</p>
+      <button class="btn" id="erros-enviar">Enviar falhas para a central de desenvolvimento</button>
+      <p class="ajuda" id="erros-retorno"></p>
+    </div>
+    <div class="cartao">
+      ${lista.length ? lista.map(e => `
+        <div class="linha-item"><div class="cresce">
+          <div class="mini">${esc(e.dataHora)} • tela ${esc(e.tela)} ${e.enviado ? "• enviado" : "• na fila"}</div>
+          <div>${esc(e.mensagem)}</div>
+        </div></div>`).join("") : `<p class="sub">Nenhuma falha registrada. 🎉</p>`}
+    </div>
+    <button class="btn branco" id="erros-voltar">Voltar</button>`;
+  $("#erros-voltar").onclick = () => S.papel ? telaAdmin() : telaInicio();
+  $("#erros-enviar").onclick = async ev => {
+    ev.target.disabled = true; ev.target.textContent = "Enviando…";
+    const ok = await enviarErros();
+    $("#erros-retorno").textContent = ok
+      ? "Falhas enviadas para a central de desenvolvimento. Obrigado!"
+      : "Sem internet agora: as falhas ficam na fila e são enviadas depois, sozinhas.";
+    ev.target.disabled = false; ev.target.textContent = "Enviar falhas para a central de desenvolvimento";
+    setTimeout(telaErros, 600);
+  };
+  window.scrollTo(0, 0);
+}
+
+/* ---------------- área do dono ---------------- */
+async function telaDono() {
+  S.telaAtual = "dono"; mostrarTopo(true);
+  tela.innerHTML = `<div class="carregando">Carregando a área do dono…</div>`;
+  const aviso = S.ehDono ? "" : `
+    <div class="aviso-vermelho">
+      <strong>Conta Google ainda não é a do dono na central</strong>
+      <p>Você está conectado como ${esc(S.user.email || "")}. Para gerar código e trocar líder na
+      central, a conta do dono precisa estar registrada na central. Sem isso, as ações são recusadas.</p>
+    </div>`;
+  tela.innerHTML = `
+    ${faixa("Área do dono", "Gere o código de líder de cada região", "DONO")}
+    <p class="sub" style="margin:0 4px 12px">Entregue o código só ao líder de verdade.</p>
+    ${aviso}
+    <div class="cartao">
+      <label class="rotulo">Cidade/região do código</label>
+      <div id="dono-cidade"></div>
+      <div id="dono-info" style="margin-top:12px"></div>
+      <button class="btn" id="dono-gerar">Gerar código de líder</button>
+      <button class="btn perigo" id="dono-trocar">Trocar líder (apagar o atual)</button>
+      <p class="ajuda">Trocar líder apaga o acesso do líder antigo e desativa os ADMs dele.
+        Banner, mensagens e inscrições da região ficam.</p>
+    </div>
+    <div class="cartao">
+      <h2>Nova região</h2>
+      <p class="sub">Além das cidades da Paraíba, cadastre uma região extra na lista.</p>
+      <input class="campo" id="dono-nova-regiao" placeholder="Nome da região">
+      <button class="btn claro" id="dono-cadastrar">Cadastrar região</button>
+    </div>
+    <button class="btn branco" id="dono-admin">Administração da minha região</button>
+    <button class="btn branco" id="dono-sair">Sair da área do dono</button>`;
+  const seletor = seletorCidade(S.perfil.regiaoNome);
+  $("#dono-cidade").appendChild(seletor.el);
+  async function info() {
+    const id = idRegiao(seletor.valor);
+    let doc = null;
+    try { doc = await dbGet(`regioes/${id}`); } catch (e) {}
+    $("#dono-info").innerHTML = `<strong>${esc(seletor.valor)}</strong><div class="mini" style="color:var(--cinza)">
+      ${doc && doc.liderUid ? "Líder: " + esc(doc.liderNome || "registrado") : "Sem líder registrado"}</div>`;
+    return doc;
+  }
+  seletor.el.addEventListener("mudou", info);
+  info();
+  async function garantirRegiao(id, nome) {
+    let doc = await dbGet(`regioes/${id}`);
+    if (!doc) {
+      const agora = Date.now();
+      doc = { nome, igrejas: [], mensagem: "", mensagemTs: 0, mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0, vagas: {}, liderUid: "", liderNome: "",
+              bannerVersao: 0, carrosselVersoes: [], versao: agora, atualizadoEm: agora };
+      await dbSet(`regioes/${id}`, doc);
+    }
+    return doc;
+  }
+  $("#dono-gerar").onclick = async ev => {
+    if (!seletor.valor) { toast("Escolha a cidade/região."); return; }
+    ev.target.disabled = true; ev.target.textContent = "Gerando na central…";
+    const id = idRegiao(seletor.valor), codigo = gerarCodigo(8, "FJU-");
+    try {
+      await garantirRegiao(id, seletor.valor);
+      await dbSet(`regioes/${id}/privado/convite`, { codigoHash: await hashConvite(codigo), criadoEm: Date.now() });
+      abrirModal(`<h2>Código de líder — ${esc(seletor.valor)}</h2>
+        <p class="sub">Entregue só ao líder de verdade. Ele usa uma vez, na tela "Sou o líder da região", e o código morre.</p>
+        <div class="codigo-time">${esc(codigo)}</div>
+        <button class="btn" id="dono-copiar-cod">Copiar código</button>
+        <button class="btn branco" onclick="fecharModal()">Fechar</button>`);
+      $("#dono-copiar-cod").onclick = () => copiarTextoSite(codigo);
+      info();
+    } catch (e) {
+      registrarErro("dono", "gerar código: " + (e.code || "") + " " + (e.message || e));
+      toast("Não consegui gerar na central. Você precisa estar logado com a conta do dono.");
+    }
+    ev.target.disabled = false; ev.target.textContent = "Gerar código de líder";
+  };
+  $("#dono-trocar").onclick = () => {
+    if (!seletor.valor) { toast("Escolha a cidade/região."); return; }
+    confirmar("Trocar o líder de " + seletor.valor + "?",
+      "O líder antigo perde o acesso na hora e os ADMs dele são desativados. Depois gere um código novo para o novo líder.",
+      async () => {
+        const id = idRegiao(seletor.valor), agora = Date.now();
+        try {
+          const adms = await dbList(`regioes/${id}/adms`);
+          const ops = adms.filter(a => a.ativo !== false).map(a => ({
+            tipo: "update", path: `regioes/${id}/adms/${a._id}`, dados: { ativo: false, atualizadoEm: agora } }));
+          ops.push({ tipo: "update", path: `regioes/${id}`, dados: {
+            liderUid: "", liderNome: "", conviteHash: "", atualizadoEm: agora, versao: agora } });
+          await dbBatch(ops);
+          toast("Líder antigo apagado. Gere o código do novo líder.");
+          info();
+        } catch (e) {
+          registrarErro("dono", "trocar líder: " + (e.code || "") + " " + (e.message || e));
+          toast("Não consegui trocar agora. Você precisa estar logado com a conta do dono.");
+        }
+      });
+  };
+  $("#dono-cadastrar").onclick = async ev => {
+    const nome = $("#dono-nova-regiao").value.trim();
+    if (nome.length < 2) { toast("Escreva o nome da região."); return; }
+    ev.target.disabled = true;
+    try {
+      const id = idRegiao(nome);
+      await garantirRegiao(id, nomeExibicao(nome));
+      const config = (await dbGet("config/app")) || { regioes: [] };
+      const regioes = config.regioes || [];
+      if (!regioes.some(r => r.id === id)) regioes.push({ id, nome: nomeExibicao(nome) });
+      await dbSet("config/app", { regioes, atualizadoEm: Date.now() });
+      toast("Região cadastrada: " + nomeExibicao(nome));
+      $("#dono-nova-regiao").value = "";
+    } catch (e) {
+      registrarErro("dono", "cadastrar região: " + (e.message || e));
+      toast("Não consegui cadastrar agora.");
+    }
+    ev.target.disabled = false;
+  };
+  $("#dono-admin").onclick = async () => { S.papel = await papelAtual() || "dono"; telaAdmin(); };
+  $("#dono-sair").onclick = telaInicio;
+  window.scrollTo(0, 0);
+}
+
+/* ---------------- perfil, créditos, topo ---------------- */
+function telaPerfil() {
+  abrirModal(`
+    <h2>Meu perfil</h2>
+    <p class="sub">${esc(S.perfil.nomeCompleto)}<br>${esc(S.user.email || "")}<br>${esc(S.perfil.regiaoNome)}</p>
+    <div style="display:flex;align-items:center;gap:14px;margin:10px 0">
+      <div class="avatar" style="width:72px;height:72px;font-size:30px">${S.perfil.fotoPerfil ? `<img src="data:image/jpeg;base64,${S.perfil.fotoPerfil}" alt="">` : esc((S.perfil.nomeCompleto || "?").trim()[0].toUpperCase())}</div>
+      <p class="sub" style="margin:0">${S.perfil.fotoPerfil ? "Esta é a sua foto de perfil." : "Sem foto de perfil ainda. Coloque uma foto da galeria — se você for o líder, ela aparece no recado para toda a região."}</p>
+    </div>
+    <button class="btn claro" id="perfil-foto">${S.perfil.fotoPerfil ? "Trocar foto de perfil" : "Colocar foto de perfil"}</button>
+    ${S.perfil.fotoPerfil ? `<button class="btn branco" id="perfil-sem-foto">Remover foto de perfil</button>` : ""}
+    <label class="rotulo">Trocar de cidade/região</label>
+    <div id="perfil-cidade"></div>
+    <button class="btn claro" id="perfil-trocar">Usar esta cidade</button>
+    <button class="btn claro" id="perfil-notif">🔔 Notificações dos recados</button>
+    <button class="btn branco" id="perfil-erros">Registro de erros</button>
+    <button class="btn perigo" id="perfil-sair">Sair da conta</button>
+    <button class="btn branco" onclick="fecharModal()">Fechar</button>`);
+  const seletor = seletorCidade(S.perfil.regiaoNome);
+  $("#perfil-cidade").appendChild(seletor.el);
+  $("#perfil-foto").onclick = () => {
+    const input = document.createElement("input");
+    input.type = "file"; input.accept = "image/*";
+    input.onchange = async () => {
+      if (!input.files[0]) return;
+      try {
+        await salvarFotoPerfil(await comprimirFotoPerfil(input.files[0]));
+        fecharModal(); toast("Foto de perfil guardada!"); telaInicio();
+      } catch (e) {
+        registrarErro(S.telaAtual, "foto de perfil: " + (e.message || e));
+        toast("Não consegui guardar a foto. Tente outra imagem.");
+      }
+    };
+    input.click();
+  };
+  const bSemFoto = $("#perfil-sem-foto");
+  if (bSemFoto) bSemFoto.onclick = async () => {
+    try {
+      await salvarFotoPerfil("");
+      fecharModal(); toast("Foto de perfil removida."); telaInicio();
+    } catch (e) { toast("Não consegui remover a foto. Confira a internet."); }
+  };
+  $("#perfil-trocar").onclick = async () => {
+    if (!seletor.valor) { toast("Escolha a cidade."); return; }
+    S.perfil.regiaoNome = seletor.valor;
+    S.perfil.regiaoId = idRegiao(seletor.valor);
+    S.papel = null; S.nomeAdm = "";
+    try { await dbSet(`usuarios/${S.user.uid}`, Object.assign({}, S.perfil, { email: S.user.email || "", atualizadoEm: Date.now() })); } catch (e) {}
+    LS.set("perfil", { uid: S.user.uid, perfil: S.perfil });
+    fecharModal(); await carregarRegiao(); telaInicio();
+  };
+  $("#perfil-notif").onclick = () => {
+    if (pushSuportado() && Notification.permission === "granted" && LS.get("notifAtiva", false)) {
+      confirmar("Desativar notificações?", "Você deixa de receber os recados novos neste aparelho.", () => desativarNotificacoes());
+    } else { fecharModal(); LS.del("notifDispensadoEm"); mostrarAvisoNotif(); ativarNotificacoes(); }
+  };
+  $("#perfil-erros").onclick = () => { fecharModal(); telaErros(); };
+  $("#perfil-sair").onclick = async () => {
+    fecharModal();
+    S.user = null; S.perfil = null; S.papel = null; S.nomeAdm = ""; S.ehDono = false;
+    if (!DEMO && auth) await auth.signOut();
+    telaEntrada();
+  };
+}
+function telaCreditos() {
+  abrirModal(`
+    <h2>Créditos dos ícones</h2>
+    <p class="sub">Os símbolos das modalidades são de conjuntos profissionais gratuitos:</p>
+    <p class="sub">• Material Symbols (Google) — licença Apache 2.0<br>
+    • Font Awesome Free — licença CC BY 4.0 (fontawesome.com)<br>
+    • game-icons.net, autor Delapouite — licença CC BY 3.0<br>
+    • Símbolo do BMX — domínio público (Wikimedia Commons)</p>
+    <button class="btn" onclick="fecharModal()">Fechar</button>`);
+}
+$("#btn-adm").onclick = abrirAdministracao;
+$("#btn-perfil").onclick = telaPerfil;
+$("#btn-creditos").onclick = telaCreditos;
+$("#btn-sino").onclick = () => {
+  if (S.regiao && (S.regiao.mensagem || S.regiao.mensagemAdm)) mostrarPopRecado();
+  else toast("Nenhuma mensagem da região ainda.");
+};
+
+
+/* ---------------- notificações do site (Web Push) ----------------
+   A pessoa permite e recebe o recado novo no celular mesmo com o site
+   fechado. A assinatura fica na central ligada à região dela; quem envia
+   é o remetente gratuito (ver remetente/ e CENTRAL.md). A chave pública
+   abaixo é pública por desenho; a privada NUNCA fica no site. */
+const VAPID_PUBLIC = "BGrlmI2E_cTFJqggslj1glt1ntrhi7-bivqpiqyzX-5CosI5ijgeOICzwUu_OYr2jNtXceRo0JDTYTUnmza_mG8";
+let promptInstalar = null;
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); promptInstalar = e; mostrarAvisoNotif(); });
+window.addEventListener("appinstalled", () => { LS.set("notifInstalado", true); mostrarAvisoNotif(); });
+const ehIOS = () => /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+const ehAndroid = () => /Android/i.test(navigator.userAgent || "");
+const instaladoNaTela = () => LS.get("notifInstalado", false)
+  || (window.matchMedia && matchMedia("(display-mode: standalone)").matches)
+  || navigator.standalone === true;
+const pushSuportado = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+function chaveVapidBytes() {
+  const b64 = VAPID_PUBLIC.replace(/-/g, "+").replace(/_/g, "/");
+  const bruto = atob(b64 + "=".repeat((4 - b64.length % 4) % 4));
+  return Uint8Array.from(bruto, c => c.charCodeAt(0));
+}
+async function salvarAssinaturaPush(assinatura) {
+  if (!assinatura || DEMO || !S.user || !S.perfil) return false;
+  const json = assinatura.toJSON();
+  const id = (await sha256(json.endpoint)).slice(0, 40);
+  await dbSet(`assinaturasPush/${id}`, {
+    uid: S.user.uid, regiaoId: S.perfil.regiaoId, regiaoNome: S.perfil.regiaoNome,
+    endpoint: json.endpoint, chaves: json.keys || {},
+    plataforma: ehIOS() ? "iphone" : ehAndroid() ? "android" : "computador",
+    criadoEm: LS.get("notifCriadoEm", Date.now()), atualizadoEm: Date.now()
+  });
+  LS.set("notifAtiva", true); LS.set("notifCriadoEm", LS.get("notifCriadoEm", Date.now()));
+  return true;
+}
+function detalheErroPush(e) {
+  const ua = (navigator.userAgent || "").slice(0, 120);
+  return `${(e && e.name) || "Erro"}: ${(e && e.message) || e} | permissão=${Notification.permission} | ${ua}`;
+}
+/* Assina no serviço de push com novas tentativas: no Chrome Android a
+   primeira chamada às vezes falha com "Registration failed - push service
+   error" (serviço do aparelho ocupado/atrasado) e passa na seguinte.
+   Garante o service worker registrado e atualizado antes de assinar. */
+async function assinarPush() {
+  const registro = await navigator.serviceWorker.register("sw.js");
+  try { await registro.update(); } catch (e) {}
+  await navigator.serviceWorker.ready;
+  let assinatura = await registro.pushManager.getSubscription();
+  if (assinatura) return assinatura;
+  let ultimoErro = null;
+  for (let tentativa = 1; tentativa <= 4; tentativa++) {
+    try {
+      return await registro.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chaveVapidBytes() });
+    } catch (e) {
+      ultimoErro = e;
+      if (tentativa < 4) await new Promise(r => setTimeout(r, tentativa * 2500));
+    }
+  }
+  throw ultimoErro;
+}
+async function ativarNotificacoes() {
+  if (!S.user || !S.perfil) { toast("Entre primeiro com sua conta e cidade, depois ative as notificações."); window.scrollTo(0, 0); return; }
+  if (!pushSuportado()) { toast("Este navegador não aceita notificação do site."); return; }
+  try {
+    const permissao = await Notification.requestPermission();
+    if (permissao !== "granted") { toast("Sem permissão não dá para avisar. Você pode permitir depois nos ajustes do navegador."); mostrarAvisoNotif(); return; }
+    LS.set("notifQuerAtivar", true);
+    toast("Ativando as notificações…");
+    const assinatura = await assinarPush();
+    await salvarAssinaturaPush(assinatura);
+    toast("Pronto! Você vai receber os recados novos no celular. 🔔");
+    mostrarAvisoNotif();
+  } catch (e) {
+    registrarErro("notificacoes", "ativar: " + detalheErroPush(e));
+    abrirModal(`<h2>Não consegui ativar a notificação</h2>
+      <p class="sub">O serviço de notificação do seu celular recusou o cadastro agora. Isso costuma se resolver assim:</p>
+      <ol style="text-align:left;line-height:1.7">
+        <li>Confira se o <strong>Chrome</strong> e os <strong>Serviços do Google Play</strong> estão atualizados na Play Store</li>
+        <li>Nos ajustes do celular, permita notificações para o Chrome</li>
+        <li>Feche e abra o site de novo e toque em ativar outra vez</li>
+      </ol>
+      <p class="sub">Enquanto isso, os recados continuam aparecendo aqui no site e no aplicativo.</p>
+      <button class="btn-principal" onclick="fecharModal()">Entendi</button>`);
+  }
+}
+async function desativarNotificacoes() {
+  try {
+    const registro = await navigator.serviceWorker.ready;
+    const assinatura = await registro.pushManager.getSubscription();
+    if (assinatura) {
+      const id = (await sha256(assinatura.endpoint)).slice(0, 40);
+      try { await dbDelete(`assinaturasPush/${id}`); } catch (e) {}
+      await assinatura.unsubscribe();
+    }
+  } catch (e) {}
+  LS.del("notifAtiva"); LS.del("notifDispensadoEm"); LS.del("notifQuerAtivar");
+  toast("Notificações desativadas neste aparelho.");
+  mostrarAvisoNotif();
+}
+/* Se a pessoa já permitiu, mantém a assinatura salva/atualizada na central
+   (ex.: trocou de cidade) sem pedir nada de novo. */
+async function sincronizarAssinaturaPush() {
+  if (DEMO || !pushSuportado() || Notification.permission !== "granted" || !S.user || !S.perfil) return;
+  try {
+    const registro = await navigator.serviceWorker.ready;
+    let assinatura = await registro.pushManager.getSubscription();
+    /* Permissão já dada mas assinatura nunca criada (falha anterior no
+       aparelho): tenta assinar de novo sozinho ao abrir o site. */
+    if (!assinatura && LS.get("notifQuerAtivar", false)) {
+      try { assinatura = await assinarPush(); }
+      catch (e) { registrarErro("notificacoes", "reativar sozinho: " + detalheErroPush(e)); }
+    }
+    if (assinatura) await salvarAssinaturaPush(assinatura);
+  } catch (e) {}
+}
+function mostrarAvisoNotif() {
+  const caixa = $("#aviso-notif");
+  if (!caixa) return;
+  const dispensadoEm = LS.get("notifDispensadoEm", 0);
+  const dispensadoRecente = dispensadoEm && (Date.now() - dispensadoEm < 30 * 24 * 3600e3);
+  const ativa = pushSuportado() && Notification.permission === "granted" && LS.get("notifAtiva", false);
+  if (ativa || dispensadoRecente) { caixa.hidden = true; caixa.innerHTML = ""; return; }
+  let passos = "", botoes = "";
+  if (ehIOS() && !instaladoNaTela()) {
+    passos = `<p>No <strong>iPhone</strong>, para receber a notificação é preciso adicionar o site à tela inicial primeiro:</p>
+      <ol><li>Toque no botão <strong>Compartilhar</strong> (quadradinho com seta para cima)</li>
+      <li>Toque em <strong>“Adicionar à Tela de Início”</strong> e confirme</li>
+      <li>Abra o <strong>Esportes FJU</strong> pelo ícone novo e toque em <strong>Permitir notificações</strong></li></ol>`;
+  } else if (ehAndroid() && !instaladoNaTela()) {
+    passos = `<p>Para receber os recados mesmo com o site fechado, adicione o Esportes FJU à tela inicial do celular:</p>
+      <ol><li>Toque nos <strong>três pontinhos</strong> do navegador</li>
+      <li>Toque em <strong>“Adicionar à tela inicial”</strong> ou <strong>“Instalar aplicativo”</strong></li>
+      <li>Depois toque em <strong>Permitir notificações</strong> aqui embaixo</li></ol>`;
+    if (promptInstalar) botoes += `<button class="btn claro" id="notif-instalar">Adicionar à tela inicial</button>`;
+  } else if (!instaladoNaTela()) {
+    passos = `<p>Adicione o Esportes FJU à tela inicial do celular (nos três pontinhos do navegador, “Adicionar à tela inicial”) e permita as notificações para receber os recados novos.</p>`;
+  }
+  if (pushSuportado() && !(ehIOS() && !instaladoNaTela())) {
+    botoes += `<button class="btn" id="notif-permitir">🔔 Permitir notificações</button>`;
+  }
+  caixa.innerHTML = `
+    <strong>🔔 Quer receber os recados no celular?</strong>
+    <p>Se você quiser receber notificação do nosso site, adicione o Esportes FJU à tela inicial do seu celular e permita as notificações. Assim, quando o líder mandar um recado novo, ele chega no seu celular mesmo com o site fechado.</p>
+    ${passos}
+    <div class="linha-botoes">${botoes}<button class="btn branco" id="notif-agora-nao">Agora não</button></div>`;
+  caixa.hidden = false;
+  const bp = $("#notif-permitir"); if (bp) bp.onclick = ativarNotificacoes;
+  const bi = $("#notif-instalar");
+  if (bi) bi.onclick = async () => { try { promptInstalar.prompt(); const r = await promptInstalar.userChoice; if (r.outcome === "accepted") LS.set("notifInstalado", true); } catch (e) {} promptInstalar = null; mostrarAvisoNotif(); };
+  $("#notif-agora-nao").onclick = () => { LS.set("notifDispensadoEm", Date.now()); caixa.hidden = true; };
+}
+
+/* ---------------- início do site ---------------- */
+async function iniciar() {
+  const fill = $("#barrinha-fill");
+  requestAnimationFrame(() => fill.style.width = "100%");
+  const esperaIntro = new Promise(r => setTimeout(r, PARAMS.has("semintro") ? 60 : 2400));
+  const codigoTime = PARAMS.get("time"), regiaoLink = PARAMS.get("regiao");
+  if (codigoTime) {
+    S.pendenteTime = { codigo: codigoTime.toUpperCase(), regiaoId: regiaoLink || "",
+      regiaoNome: regiaoLink === ID_CAPITAL ? NOME_CAPITAL : "" };
+  }
+  if (DEMO) {
+    demoSeed();
+    await esperaIntro;
+    $("#intro").style.opacity = "0";
+    setTimeout(() => $("#intro").remove(), 380);
+    $("#app").hidden = false;
+    if (PARAMS.has("entrar")) { LS.set("entradaPendente", { nome: "Caio Almeida", regiaoNome: NOME_CAPITAL, regiaoId: ID_CAPITAL }); }
+    S.user = { uid: "demo-dono", email: "dono@exemplo.com", photoURL: "" };
+    if (PARAMS.has("entrada")) telaEntrada();
+    else await depoisDoLogin();
+    if (PARAMS.get("tela") === "admin") { S.papel = "dono"; telaAdmin(); }
+    if (PARAMS.get("tela") === "inscricao") telaCapitao("Futsal");
+    if (PARAMS.get("tela") === "adms") telaAdms();
+    if (PARAMS.get("tela") === "inscricoes") telaInscricoesAdm(null);
+    if (PARAMS.get("tela") === "dono") telaDono();
+    return;
+  }
+  firebase.initializeApp(window.FIREBASE_CONFIG);
+  auth = firebase.auth();
+  db = firebase.firestore();
+  try { await auth.getRedirectResult(); } catch (e) {
+    registrarErro("entrada", "retorno do login: " + (e.code || "") + " " + (e.message || e));
+  }
+  let primeira = true;
+  auth.onAuthStateChanged(async user => {
+    if (primeira) {
+      primeira = false;
+      await esperaIntro;
+      $("#intro").style.opacity = "0";
+      setTimeout(() => { const i = $("#intro"); if (i) i.remove(); }, 380);
+      $("#app").hidden = false;
+      enviarErros().catch(() => {});
+    }
+    if (user) {
+      if (!S.user || S.user.uid !== user.uid) {
+        S.user = { uid: user.uid, email: user.email, photoURL: user.photoURL };
+        await depoisDoLogin();
+      }
+    } else if (!S.user) {
+      telaEntrada(); mostrarAvisoNotif();
+    }
+  });
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+iniciar();
+
+/* Baixar o aplicativo: destaque no Android; no iPhone, usar o site mesmo. */
+(function(){
+  var ua = navigator.userAgent || "";
+  var ehIphone = /iPhone|iPad|iPod/i.test(ua);
+  if (ehIphone) {
+    var caixa = document.getElementById("baixar-app");
+    var frase = document.getElementById("baixar-frase");
+    if (caixa) caixa.classList.add("iphone");
+    if (frase) frase.textContent = "No iPhone você pode usar este site mesmo, igualzinho ao aplicativo. O download abaixo é para Android.";
+  }
+})();
