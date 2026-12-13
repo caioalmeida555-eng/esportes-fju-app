@@ -2,7 +2,7 @@
   "name": "esportes-fju-remetente-notificacoes",
   "private": true,
   "type": "module",
-  "description": "Remetente gratuito (GitHub Actions) das notificações Web Push do site Esportes FJU",
+  "description": "Remetente gratuito (GitHub Actions, loop de ~55 min) das notificações do Esportes FJU: Web Push do site + FCM do aplicativo",
   "dependencies": {
     "firebase-admin": "^13.0.0",
     "web-push": "^3.6.7"
