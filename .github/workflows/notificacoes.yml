@@ -1,0 +1,21 @@
+name: Notificações do site Esportes FJU
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+jobs:
+  enviar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Instalar dependências
+        run: npm install --no-audit --no-fund
+      - name: Conferir recados novos e notificar
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_PUBLIC_KEY: "BGrlmI2E_cTFJqggslj1glt1ntrhi7-bivqpiqyzX-5CosI5ijgeOICzwUu_OYr2jNtXceRo0JDTYTUnmza_mG8"
+        run: node enviar-notificacoes.mjs
