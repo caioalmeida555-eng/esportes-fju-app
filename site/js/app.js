@@ -7,7 +7,7 @@
 const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
-const VERSAO_SITE = "site-1.12";
+const VERSAO_SITE = "site-1.13";
 const VERSAO_APP_ATUAL = "1.9"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
@@ -691,14 +691,22 @@ function telaInicio() {
       <div><h2>Mensagem do líder</h2><div class="hora">${esc(horaMensagem(r.mensagemTs))}</div>
       <p class="texto">${esc(r.mensagem)}</p></div>
     </div>` : "";
-  const msgAdmHtml = r.mensagemAdm ? `
+  // cartão do ADM SEMPRE visível, igual ao aplicativo: mesmo sem
+  // recado, mostra o círculo "A" e "Nenhum recado do ADM por enquanto."
+  const subAdm = r.mensagemAdm
+    ? assinaturaAdm(r.mensagemAdmNome) +
+      (horaMensagem(r.mensagemAdmTs) ? "  •  " + horaMensagem(r.mensagemAdmTs) : "")
+    : "";
+  const msgAdmHtml = `
     <div class="cartao msg-lider msg-adm">
-      <div class="avatar">${esc(((r.mensagemAdmNome || "A").trim()[0] || "A").toUpperCase())}</div>
-      <div><h2>Mensagem do ADM</h2>
-      <div class="assinatura">${esc(assinaturaAdm(r.mensagemAdmNome))}</div>
-      <div class="hora">${esc(horaMensagem(r.mensagemAdmTs))}</div>
-      <p class="texto">${esc(r.mensagemAdm)}</p></div>
-    </div>` : "";
+      <div class="msg-adm-topo">
+        <div class="avatar">${esc(r.mensagemAdm
+          ? ((r.mensagemAdmNome || "A").trim()[0] || "A").toUpperCase() : "A")}</div>
+        <div><h2>Mensagem do ADM</h2>
+        ${subAdm ? `<div class="assinatura">${esc(subAdm)}</div>` : ""}</div>
+      </div>
+      <p class="texto">${esc(r.mensagemAdm || "Nenhum recado do ADM por enquanto.")}</p>
+    </div>`;
   const carHtml = S.carrossel.length ? `
     <div class="carrossel" id="carrossel">${S.carrossel.map(src => `<figure><img src="${src}" alt="Foto do evento" loading="lazy"></figure>`).join("")}</div>
     <div class="pontinhos" id="pontinhos">${S.carrossel.map((_, i) => `<span class="${i === 0 ? "ativo" : ""}"></span>`).join("")}</div>`
