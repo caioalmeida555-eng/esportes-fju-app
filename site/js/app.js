@@ -7,7 +7,7 @@
 const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
-const VERSAO_SITE = "site-1.11";
+const VERSAO_SITE = "site-1.12";
 const VERSAO_APP_ATUAL = "1.9"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
@@ -2270,7 +2270,35 @@ async function iniciar() {
       telaEntrada(); mostrarAvisoNotif();
     }
   });
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  registrarServiceWorker();
+}
+
+/* Site sempre atualizado: registra, força a conferência de versão nova a
+   cada abertura e, quando ela assume, recarrega uma vez sozinho — ninguém
+   fica preso na cópia velha guardada no celular. */
+function registrarServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  let recarregando = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (recarregando) return;
+    try {
+      if (sessionStorage.getItem("fju-sw-recarregou") === VERSAO_SITE) return;
+      sessionStorage.setItem("fju-sw-recarregou", VERSAO_SITE);
+    } catch (e) { /* sem sessionStorage, recarrega mesmo assim uma vez */ }
+    recarregando = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
+    reg.update().catch(() => {});
+    reg.addEventListener("updatefound", () => {
+      const novo = reg.installing;
+      if (!novo) return;
+      novo.addEventListener("statechange", () => {
+        if (novo.state === "installed" && navigator.serviceWorker.controller)
+          novo.postMessage({ tipo: "PULAR_ESPERA" });
+      });
+    });
+  }).catch(() => {});
 }
 iniciar();
 
