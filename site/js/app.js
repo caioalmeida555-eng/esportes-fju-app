@@ -7,13 +7,49 @@
 const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
-const VERSAO_SITE = "site-1.10";
-const VERSAO_APP_ATUAL = "1.8"; // versão do app anunciada no botão de baixar
+const VERSAO_SITE = "site-1.11";
+const VERSAO_APP_ATUAL = "1.9"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
 const DONO_HASH = "57845615db4d21e928a66b65333a704d8eb1999bfbcfed188fa6f70dc332c6ed";
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has("demo");
+
+/* v1.9: masculino/feminino em todas as modalidades; as individuais não
+   têm capitão/time/link (inscrição direta). dados.js é gerado a partir
+   dos símbolos e pode ser regenerado: por isso a lista de individuais
+   fica embutida aqui como reserva e as 3 modalidades novas são
+   acrescentadas se faltarem (símbolo vazio até o gerador incluí-las).
+   Vale o campo "individual" de dados.js quando ele existe. */
+const MODALIDADES_INDIVIDUAIS = ["Jiu-jitsu", "BMX", "Tênis de mesa",
+  "Xadrez", "Dama", "Dominó", "Atletismo", "Natação", "Skate"];
+const MODALIDADES_NOVAS_V19 = [
+  { nome: "Cabo de guerra", campo: 12, reservas: 0, vagas: 12, individual: false, svg: "" },
+  { nome: "Natação", campo: 1, reservas: 0, vagas: 20, individual: true, svg: "" },
+  { nome: "Skate", campo: 1, reservas: 0, vagas: 20, individual: true, svg: "" },
+];
+(function garantirModalidades() {
+  if (!Array.isArray(window.MODALIDADES)) window.MODALIDADES = [];
+  for (const nova of MODALIDADES_NOVAS_V19) {
+    if (!window.MODALIDADES.some(m => m.nome === nova.nome)) {
+      window.MODALIDADES.push(Object.assign({}, nova));
+    }
+  }
+  for (const m of window.MODALIDADES) {
+    if (typeof m.individual !== "boolean") {
+      m.individual = MODALIDADES_INDIVIDUAIS.includes(m.nome);
+    }
+  }
+})();
+function ehModalidadeIndividual(nome) {
+  const m = window.MODALIDADES.find(x => x.nome === nome);
+  if (m && typeof m.individual === "boolean") return m.individual;
+  return MODALIDADES_INDIVIDUAIS.includes(nome);
+}
+/* Antigos sem "genero" contam como masculino. */
+function generoDe(doc) { return doc && doc.genero === "feminino" ? "feminino" : "masculino"; }
+function rotuloGenero(genero) { return genero === "feminino" ? "Feminino" : "Masculino"; }
+function ehInscricaoIndividual(t) { return !!(t && t.individual === true); }
 
 /* ---------------- regras puras (iguais às do app) ---------------- */
 function nomeCompletoValido(b) {
@@ -182,14 +218,34 @@ function demoSeed() {
   demoDB[`regioes/${ID_CAPITAL}/adms/carlos`] = { nome: "Carlos", senha: "1234", senhaHash: "", ativo: true, atualizadoEm: agora };
   demoDB[`regioes/${ID_CAPITAL}/adms/ana`] = { nome: "Ana", senha: "5678", senhaHash: "", ativo: true, atualizadoEm: agora };
   demoDB[`regioes/${ID_CAPITAL}/times/ABC234`] = {
-    modalidade: "Futsal", nomeTime: "Guerreiros da Fé", regiaoNome: NOME_CAPITAL,
+    modalidade: "Futsal", genero: "masculino", nomeTime: "Guerreiros da Fé", regiaoNome: NOME_CAPITAL,
     capitao: { nome: "Pedro Silva", idade: 19, igreja: "", whats: "(83) 9 9999-0001" },
     jogadores: [{ nome: "João Santos", idade: 16, igreja: "", whats: "(83) 9 9999-0002", regiao: NOME_CAPITAL, criadoEm: agora }],
     vagas: 12, criadoPorUid: "demo-dono", criadoEm: agora, atualizadoEm: agora,
   };
   demoDB[`regioes/${ID_CAPITAL}/timesPublicos/ABC234`] = {
-    modalidade: "Futsal", nomeTime: "Guerreiros da Fé", capitaoNome: "Pedro Silva",
+    modalidade: "Futsal", genero: "masculino", nomeTime: "Guerreiros da Fé", capitaoNome: "Pedro Silva",
     membros: 2, vagas: 12, atualizadoEm: agora,
+  };
+  demoDB[`regioes/${ID_CAPITAL}/times/DEF345`] = {
+    modalidade: "Futsal", genero: "feminino", nomeTime: "Estrelas da Fé", regiaoNome: NOME_CAPITAL,
+    capitao: { nome: "Maria Clara", idade: 21, igreja: "", whats: "(83) 9 9999-0003" },
+    jogadores: [{ nome: "Ana Beatriz", idade: 17, igreja: "", whats: "(83) 9 9999-0004", regiao: NOME_CAPITAL, criadoEm: agora }],
+    vagas: 12, criadoPorUid: "demo-dono", criadoEm: agora, atualizadoEm: agora,
+  };
+  demoDB[`regioes/${ID_CAPITAL}/timesPublicos/DEF345`] = {
+    modalidade: "Futsal", genero: "feminino", nomeTime: "Estrelas da Fé", capitaoNome: "Maria Clara",
+    membros: 2, vagas: 12, atualizadoEm: agora,
+  };
+  demoDB[`regioes/${ID_CAPITAL}/times/demo-natacao-1`] = {
+    modalidade: "Natação", genero: "feminino", individual: true,
+    capitao: { nome: "Julia Santos", idade: 19, whats: "(83) 9 9999-0005" },
+    jogadores: [], criadoPorUid: "demo-dono", atualizadoEm: agora,
+  };
+  demoDB[`regioes/${ID_CAPITAL}/times/demo-skate-1`] = {
+    modalidade: "Skate", genero: "masculino", individual: true,
+    capitao: { nome: "Lucas Gabriel", idade: 16, whats: "(83) 9 9999-0006" },
+    jogadores: [], criadoPorUid: "demo-dono", atualizadoEm: agora,
   };
 }
 async function dbGet(path) {
@@ -264,13 +320,15 @@ Object.defineProperty(S, "telaAtual", {
 function abrirTelaSite(tela) {
   const d = {
     inicio: () => telaInicio(), entrada: () => telaEntrada(),
-    inscCapitao: () => telaCapitao(S.modalidadeAtual || ""),
+    escolhaGenero: () => telaEscolhaGenero(S.modalidadeAtual || ""),
+    inscCapitao: () => telaCapitao(S.modalidadeAtual || "", S.generoAtual || "masculino"),
+    inscIndividual: () => telaIndividual(S.modalidadeAtual || "", S.generoAtual || "masculino"),
     convite: () => S.conviteAtual
       ? telaConvite(...S.conviteAtual) : telaInicio(),
     inscJogador: () => S.codigoJogadorAtual
       ? telaJogador(S.codigoJogadorAtual) : telaInicio(),
     admin: () => telaAdmin(), adms: () => telaAdms(),
-    admInscricoes: () => telaInscricoesAdm(S.filtroInscAdmAtual),
+    admInscricoes: () => telaInscricoesAdm(S.filtroInscAdmAtual, S.generoInscAdmAtual),
     erros: () => telaErros(), dono: () => telaDono(),
   };
   (d[tela] || d.inicio)();
@@ -498,12 +556,19 @@ function mostrarPopRecado() {
   if (!partes.length) return;
   const pop = $("#pop-recado");
   pop.innerHTML = partes.join("") +
-    `<button class="btn pequeno" style="margin-top:10px" onclick="document.querySelector('#pop-recado').classList.remove('mostrar')">Entendi</button>`;
+    `<button class="btn pequeno" style="margin-top:10px" onclick="fecharPopRecado()">Entendi</button>`;
   pop.hidden = false;
   requestAnimationFrame(() => pop.classList.add("mostrar"));
   if (r.mensagemTs) LS.set("msgVistaTs", r.mensagemTs);
   if (r.mensagemAdmTs) LS.set("msgAdmVistaTs", r.mensagemAdmTs);
   $("#sino-ponto").hidden = true;
+}
+function fecharPopRecado() {
+  const pop = $("#pop-recado");
+  pop.classList.remove("mostrar");
+  // espera a animação de saída e tira da tela de vez (sem bloquear toques);
+  // se reabrir nesse meio-tempo pelo sininho, não esconde de novo
+  setTimeout(() => { if (!pop.classList.contains("mostrar")) pop.hidden = true; }, 460);
 }
 
 /* "O que tem de novo": ao entrar depois de atualizar, mensagenzinha
@@ -516,12 +581,13 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 1.8:</p>
+    <p class="sub">Novidades da versão 1.9:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li><strong>Jogadores por modalidade</strong> resumidos na administração: toque para abrir e ajustar as vagas.</li>
-      <li><strong>Mensagem do ADM</strong> logo abaixo da mensagem do líder, assinada com o nome de quem mandou.</li>
-      <li>Quem tem <strong>menos de 18 anos</strong> recebe o aviso para pegar a ficha de autorização dos pais com o líder da região.</li>
-      <li>Baixe o <strong>aplicativo atualizado (versão 1.8)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
+      <li>Agora cada modalidade tem <strong>Masculino e Feminino</strong> separados: toque na modalidade e escolha.</li>
+      <li>Modalidades <strong>individuais</strong> (jiu-jitsu, BMX, tênis de mesa, xadrez, dama, dominó, atletismo, natação e skate) fazem a inscrição direta, <strong>sem capitão, time nem link</strong>.</li>
+      <li>Modalidades novas: <strong>Cabo de guerra, Natação e Skate</strong>.</li>
+      <li>O site <strong>entra bem mais rápido</strong> agora.</li>
+      <li>Baixe o <strong>aplicativo atualizado (versão 1.9)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -657,7 +723,9 @@ function telaInicio() {
         <button class="modalidade" data-modalidade="${esc(m.nome)}">
           <span class="circulo-icone">${m.svg}</span>
           <strong>${esc(m.nome)}</strong>
-          <span>${vagasDe(m.nome)} no time</span>
+          <span>${ehModalidadeIndividual(m.nome)
+            ? "individual • " + vagasDe(m.nome) + " vagas"
+            : vagasDe(m.nome) + " no time"}</span>
         </button>`).join("")}
     </div>
     <div class="cartao" style="margin-top:16px">
@@ -666,7 +734,7 @@ function telaInicio() {
       <input class="campo" id="ini-codigo" placeholder="Ex.: ABC234" style="text-transform:uppercase" maxlength="6">
       <button class="btn claro" id="ini-entrar-time">Entrar no time</button>
     </div>`;
-  tela.querySelectorAll("[data-modalidade]").forEach(b => b.onclick = () => telaCapitao(b.dataset.modalidade));
+  tela.querySelectorAll("[data-modalidade]").forEach(b => b.onclick = () => telaEscolhaGenero(b.dataset.modalidade));
   $("#ini-entrar-time").onclick = () => {
     const cod = $("#ini-codigo").value.trim().toUpperCase();
     if (cod.length < 4) { toast("Digite o código do time."); return; }
@@ -688,14 +756,147 @@ function telaInicio() {
 function faixa(titulo, sub, selo) {
   return `<div class="faixa"><button type="button" class="seta-voltar" aria-label="Voltar" title="Voltar" onclick="voltarSite()">←</button><div class="cresce"><h2>${esc(titulo)}</h2><p>${esc(sub)}</p></div>${selo ? `<span class="selo">${esc(selo)}</span>` : ""}</div>`;
 }
-function telaCapitao(modalidade) {
+
+/* v1.9: tocar na modalidade abre primeiro Masculino/Feminino; depois o
+   fluxo segue naquele gênero (equipe: capitão+link; individual: direto). */
+function telaEscolhaGenero(modalidade) {
+  if (!modalidade) { telaInicio(); return; }
   S.modalidadeAtual = modalidade;
+  S.telaAtual = "escolhaGenero"; mostrarTopo(true);
+  const individual = ehModalidadeIndividual(modalidade);
+  tela.innerHTML = `
+    ${faixa(modalidade, individual
+      ? "Modalidade individual: inscrição direta, sem capitão nem time"
+      : "Modalidade de equipe: o capitão cria o time e convida os jogadores")}
+    <div class="cartao">
+      <h2>Masculino ou Feminino?</h2>
+      <p class="sub">Escolha para fazer a inscrição de ${esc(modalidade)}.</p>
+      <div class="grade-genero">
+        <button class="btn-genero" data-genero="masculino">
+          <strong>Masculino</strong><span>${individual ? "inscrição individual" : "times masculinos"}</span>
+        </button>
+        <button class="btn-genero" data-genero="feminino">
+          <strong>Feminino</strong><span>${individual ? "inscrição individual" : "times femininos"}</span>
+        </button>
+      </div>
+      <button class="btn branco" id="gen-voltar">Voltar</button>
+    </div>`;
+  tela.querySelectorAll("[data-genero]").forEach(b => b.onclick = () => {
+    S.generoAtual = b.dataset.genero;
+    if (individual) telaIndividual(modalidade, S.generoAtual);
+    else telaCapitao(modalidade, S.generoAtual);
+  });
+  $("#gen-voltar").onclick = () => voltarSite() || telaInicio();
+  window.scrollTo(0, 0);
+}
+/* Times já criados da modalidade naquele gênero (resumo público), para a
+   pessoa ver e entrar num time existente em vez de criar outro. */
+async function carregarTimesDoGenero(modalidade, genero) {
+  const caixa = $("#cap-times-genero");
+  if (!caixa) return;
+  try {
+    const publicos = await dbList(`regioes/${S.perfil.regiaoId}/timesPublicos`);
+    const doGenero = publicos
+      .filter(t => t.modalidade === modalidade && generoDe(t) === genero)
+      .sort((a, b) => String(a.nomeTime || "").localeCompare(String(b.nomeTime || ""), "pt-BR"));
+    if (!document.body.contains(caixa)) return;
+    caixa.innerHTML = `
+      <div class="cartao">
+        <h2>Times ${rotuloGenero(genero).toLowerCase()}s de ${esc(modalidade)}</h2>
+        <p class="sub">Na sua região (${esc(S.perfil.regiaoNome)}). Toque em Entrar para se inscrever num time que já existe.</p>
+        ${doGenero.length ? doGenero.map(t => {
+          const vagas = t.vagas || vagasDe(modalidade);
+          const lotado = (t.membros || 1) >= vagas;
+          return `<div class="linha-item">
+            <div class="cresce"><strong>${esc(t.nomeTime)}</strong>
+              <div class="mini">Capitão: ${esc(t.capitaoNome || "")} • ${t.membros || 1} de ${vagas} vagas</div></div>
+            <button class="btn pequeno ${lotado ? "claro" : ""}" data-entrar-time="${esc(t._id)}" ${lotado ? "disabled" : ""}>${lotado ? "Lotado" : "Entrar"}</button>
+          </div>`;
+        }).join("") : `<p class="sub">Nenhum time ${rotuloGenero(genero).toLowerCase()} de ${esc(modalidade)} ainda nesta região. Crie o primeiro acima!</p>`}
+      </div>`;
+    caixa.querySelectorAll("[data-entrar-time]").forEach(b =>
+      b.onclick = () => telaJogador(b.dataset.entrarTime));
+  } catch (e) { caixa.innerHTML = ""; }
+}
+/* Modalidade individual: inscrição direta (nome, idade, WhatsApp), sem
+   time, capitão nem link. Documento em regioes/{id}/times com
+   individual:true e sem resumo público. */
+function telaIndividual(modalidade, genero) {
+  genero = genero === "feminino" ? "feminino" : "masculino";
+  S.modalidadeAtual = modalidade; S.generoAtual = genero;
+  S.telaAtual = "inscIndividual"; mostrarTopo(true);
+  tela.innerHTML = `
+    ${faixa(modalidade + " — " + rotuloGenero(genero), "Inscrição individual, sem capitão nem time")}
+    <div class="cartao">
+      <p class="sub">É só você: preencha seus dados e confirme. Não precisa criar time nem compartilhar link.</p>
+      <label class="rotulo" for="ind-nome">Seu nome</label>
+      <input class="campo" id="ind-nome" placeholder="Seu nome completo" value="${esc(S.perfil.nomeCompleto || "")}">
+      <label class="rotulo" for="ind-idade">Sua idade</label>
+      <input class="campo" id="ind-idade" type="number" min="5" max="99" step="1" required placeholder="Ex.: 19" inputmode="numeric" autocomplete="off">
+      <label class="rotulo">Cidade/região</label>
+      <div id="ind-cidade"></div>
+      <label class="rotulo" for="ind-whats">WhatsApp válido</label>
+      <input class="campo" id="ind-whats" placeholder="(83) 9 9999-9999" inputmode="tel" autocomplete="tel">
+      <p class="erro-txt" id="ind-erro" hidden></p>
+      <button class="btn" id="ind-confirmar">Confirmar minha inscrição</button>
+      <button class="btn branco" id="ind-voltar">Voltar</button>
+    </div>`;
+  const seletor = seletorCidade(S.perfil.regiaoNome);
+  $("#ind-cidade").appendChild(seletor.el);
+  $("#ind-voltar").onclick = () => voltarSite() || telaInicio();
+  $("#ind-confirmar").onclick = async ev => {
+    const nome = $("#ind-nome").value.trim(), whats = $("#ind-whats").value.trim();
+    const idade = window.PdfInscricoes.idadeValida($("#ind-idade").value);
+    const erro = $("#ind-erro");
+    const falhar = msg => { erro.hidden = false; erro.textContent = msg; };
+    if (nome.length < 2) return falhar("Escreva seu nome.");
+    if (idade === null) return falhar("Coloque sua idade (de 5 a 99 anos).");
+    if (!seletor.valor) return falhar("Escolha a cidade/região.");
+    if (!whatsappValido(whats)) return falhar("WhatsApp inválido. Confira o DDD e o número.");
+    ev.target.disabled = true; ev.target.textContent = "Confirmando na central…";
+    const regiaoId = idRegiao(seletor.valor), agora = Date.now();
+    try {
+      await dbSet(`regioes/${regiaoId}/times/${gerarCodigo(10)}`, {
+        modalidade, genero, individual: true, nomeTime: nome,
+        capitao: { nome, idade, whats: whatsappFormatado(whats) },
+        jogadores: [], criadoPorUid: S.user.uid, atualizadoEm: agora });
+      telaInscricaoConfirmada(modalidade, genero, nome, seletor.valor);
+      mostrarAvisoMenor(idade, seletor.valor);
+    } catch (e) {
+      registrarErro("inscIndividual", "inscrição individual: " + (e.code || "") + " " + (e.message || e));
+      ev.target.disabled = false; ev.target.textContent = "Confirmar minha inscrição";
+      falhar("Não consegui confirmar na central. Confira a internet e tente de novo.");
+    }
+  };
+  window.scrollTo(0, 0);
+}
+function telaInscricaoConfirmada(modalidade, genero, nome, regiaoNome) {
+  S.modalidadeAtual = modalidade; S.generoAtual = genero;
+  voltandoSite = true;
+  try { S.telaAtual = "inscConfirmada"; } finally { voltandoSite = false; }
+  pilhaSite.length = 0;
+  mostrarTopo(true);
+  tela.innerHTML = `
+    ${faixa("Inscrição confirmada! 🎉", modalidade + " — " + rotuloGenero(genero))}
+    <div class="cartao">
+      <p class="sub"><strong>${esc(nome)}</strong>, sua inscrição individual em
+        <strong>${esc(modalidade)} (${rotuloGenero(genero).toLowerCase()})</strong>
+        ${regiaoNome ? "em " + esc(regiaoNome) + " " : ""}foi registrada na central.</p>
+      <p class="sub">Não precisa de capitão, time nem link. É só aguardar as orientações do líder da região.</p>
+      <button class="btn" id="conf-inicio">Voltar ao início</button>
+    </div>`;
+  $("#conf-inicio").onclick = telaInicio;
+  window.scrollTo(0, 0);
+}
+function telaCapitao(modalidade, genero) {
+  genero = genero === "feminino" ? "feminino" : "masculino";
+  S.modalidadeAtual = modalidade; S.generoAtual = genero;
   S.telaAtual = "inscCapitao"; mostrarTopo(true);
   const vagas = vagasDe(modalidade);
   tela.innerHTML = `
-    ${faixa("Capitão de " + modalidade, "Crie seu time e convide os jogadores")}
+    ${faixa("Capitão de " + modalidade + " — " + rotuloGenero(genero), "Crie seu time e convide os jogadores")}
     <div class="cartao">
-      <p class="sub">Time com até <strong>${vagas} jogadores</strong>, contando os reservas.</p>
+      <p class="sub">Time <strong>${rotuloGenero(genero).toLowerCase()}</strong> com até <strong>${vagas} jogadores</strong>, contando os reservas.</p>
       <label class="rotulo" for="cap-time">Nome do time</label>
       <input class="campo" id="cap-time" placeholder="Ex.: Guerreiros da Fé" maxlength="80">
       <label class="rotulo" for="cap-nome">Seu nome (capitão)</label>
@@ -709,10 +910,12 @@ function telaCapitao(modalidade) {
       <p class="erro-txt" id="cap-erro" hidden></p>
       <button class="btn" id="cap-criar">Criar time e me inscrever</button>
       <button class="btn branco" id="cap-voltar">Voltar</button>
-    </div>`;
+    </div>
+    <div id="cap-times-genero"><div class="carregando">Procurando times ${rotuloGenero(genero).toLowerCase()}s de ${esc(modalidade)}…</div></div>`;
   const seletor = seletorCidade(S.perfil.regiaoNome);
   $("#cap-cidade").appendChild(seletor.el);
-  $("#cap-voltar").onclick = telaInicio;
+  $("#cap-voltar").onclick = () => voltarSite() || telaInicio();
+  carregarTimesDoGenero(modalidade, genero);
   $("#cap-criar").onclick = async ev => {
     const nomeTime = $("#cap-time").value.trim(), nome = $("#cap-nome").value.trim(), whats = $("#cap-whats").value.trim();
     const idade = window.PdfInscricoes.idadeValida($("#cap-idade").value);
@@ -728,13 +931,13 @@ function telaCapitao(modalidade) {
     try {
       await dbBatch([
         { tipo: "set", path: `regioes/${regiaoId}/times/${codigo}`, dados: {
-            modalidade, nomeTime, regiaoNome: seletor.valor,
+            modalidade, genero, nomeTime, regiaoNome: seletor.valor,
             capitao: { nome, idade, igreja: "", whats: whatsappFormatado(whats) },
             jogadores: [], vagas, criadoPorUid: S.user.uid, criadoEm: agora, atualizadoEm: agora } },
         { tipo: "set", path: `regioes/${regiaoId}/timesPublicos/${codigo}`, dados: {
-            modalidade, nomeTime, capitaoNome: nome, membros: 1, vagas, atualizadoEm: agora } },
+            modalidade, genero, nomeTime, capitaoNome: nome, membros: 1, vagas, atualizadoEm: agora } },
       ]);
-      telaConvite(codigo, nomeTime, modalidade, regiaoId, seletor.valor);
+      telaConvite(codigo, nomeTime, modalidade, regiaoId, seletor.valor, genero);
       mostrarAvisoMenor(idade, seletor.valor);
     } catch (e) {
       registrarErro("inscCapitao", "criar time: " + (e.code || "") + " " + (e.message || e));
@@ -747,12 +950,14 @@ function telaCapitao(modalidade) {
 function linkConvite(codigo, regiaoId) {
   return `${location.origin}${location.pathname}?time=${codigo}&regiao=${encodeURIComponent(regiaoId)}`;
 }
-function telaConvite(codigo, nomeTime, modalidade, regiaoId, regiaoNome) {
-  S.conviteAtual = [codigo, nomeTime, modalidade, regiaoId, regiaoNome];
+function telaConvite(codigo, nomeTime, modalidade, regiaoId, regiaoNome, genero) {
+  genero = genero === "feminino" ? "feminino" : "masculino";
+  S.generoAtual = genero;
+  S.conviteAtual = [codigo, nomeTime, modalidade, regiaoId, regiaoNome, genero];
   S.telaAtual = "convite"; mostrarTopo(true);
   const link = linkConvite(codigo, regiaoId);
   tela.innerHTML = `
-    ${faixa("Time criado!", nomeTime + " • " + modalidade)}
+    ${faixa("Time criado!", nomeTime + " • " + modalidade + " — " + rotuloGenero(genero))}
     <div class="cartao">
       <p class="sub">Compartilhe o link ou o código com os jogadores do seu time. Cada um faz a própria inscrição.</p>
       <div class="codigo-time">${esc(codigo)}</div>
@@ -762,7 +967,7 @@ function telaConvite(codigo, nomeTime, modalidade, regiaoId, regiaoNome) {
       <button class="btn branco" id="conv-inicio">Voltar ao início</button>
     </div>`;
   $("#conv-compartilhar").onclick = async () => {
-    const texto = `Entre no meu time ${nomeTime} (${modalidade}) no Esportes FJU! Código: ${codigo}`;
+    const texto = `Entre no meu time ${nomeTime} (${modalidade} ${rotuloGenero(genero).toLowerCase()}) no Esportes FJU! Código: ${codigo}`;
     if (navigator.share) { try { await navigator.share({ title: "Esportes FJU", text: texto, url: link }); } catch (e) {} }
     else { await navigator.clipboard.writeText(texto + "\n" + link); toast("Convite copiado!"); }
   };
@@ -776,6 +981,7 @@ async function telaJogador(codigo) {
   const regiaoId = S.perfil.regiaoId;
   let pub = null;
   try { pub = await dbGet(`regioes/${regiaoId}/timesPublicos/${codigo}`); } catch (e) {}
+  if (S.telaAtual !== "inscJogador") return; // saiu pelo logo/voltar enquanto carregava
   if (!pub) {
     tela.innerHTML = `${faixa("Time não encontrado", "Confira o código e a cidade")}
       <div class="cartao"><p class="sub">Não achei um time com o código <strong>${esc(codigo)}</strong> em ${esc(S.perfil.regiaoNome)}. O código precisa ser da mesma cidade do time.</p>
@@ -784,8 +990,9 @@ async function telaJogador(codigo) {
   }
   const vagas = pub.vagas || vagasDe(pub.modalidade);
   const lotado = (pub.membros || 1) >= vagas;
+  S.modalidadeAtual = pub.modalidade; S.generoAtual = generoDe(pub);
   tela.innerHTML = `
-    ${faixa(pub.nomeTime, pub.modalidade + " • capitão " + (pub.capitaoNome || ""))}
+    ${faixa(pub.nomeTime, pub.modalidade + " — " + rotuloGenero(generoDe(pub)) + " • capitão " + (pub.capitaoNome || ""))}
     <div class="cartao">
       <p class="sub"><strong>${pub.membros || 1} de ${vagas}</strong> vagas preenchidas, contando os reservas.</p>
       ${lotado ? `<p class="erro-txt">Este time já lotou.</p>` : `
@@ -1101,9 +1308,9 @@ function telaAdmin() {
     </div>
     <div class="cartao">
       <h2>Inscrições recebidas</h2>
-      <p class="sub">Times e jogadores inscritos, separados por modalidade, com nome, idade e contato.</p>
+      <p class="sub">Inscritos separados por modalidade e gênero (masculino/feminino), com nome, idade e contato.</p>
       <div class="linha-botoes">
-        <button class="btn pequeno" id="adm-inscricoes">Ver times</button>
+        <button class="btn pequeno" id="adm-inscricoes">Ver inscrições</button>
         <button class="btn pequeno claro" id="adm-pdf">Baixar PDF das inscrições</button>
       </div>
     </div>
@@ -1117,7 +1324,10 @@ function telaAdmin() {
         <p class="sub" style="margin-top:10px">Quantidade contando os reservas. Toque numa modalidade para ajustar.</p>
         ${window.MODALIDADES.map(m => `
           <button class="btn claro" data-vagas="${esc(m.nome)}" style="text-align:left">
-            ${esc(m.nome)}: ${m.campo} em campo + reservas = ${vagasDe(m.nome)} no time</button>`).join("")}
+            ${esc(m.nome)}: ${ehModalidadeIndividual(m.nome)
+              ? "inscrição individual • " + vagasDe(m.nome) + " vagas"
+              : m.reservas ? m.campo + " em campo + reservas = " + vagasDe(m.nome) + " no time"
+              : vagasDe(m.nome) + " no time"}</button>`).join("")}
       </div>
     </div>
     <div class="cartao">
@@ -1336,7 +1546,9 @@ function ajustarVagas(modalidade) {
   const atual = vagasDe(modalidade);
   abrirModal(`
     <h2>${esc(modalidade)}</h2>
-    <p class="sub">Quantos jogadores no time, contando os reservas?</p>
+    <p class="sub">${ehModalidadeIndividual(modalidade)
+      ? "Quantas vagas de inscrição individual?"
+      : "Quantos jogadores no time, contando os reservas?"}</p>
     <input class="campo" id="vagas-num" type="number" min="1" max="60" value="${atual}" inputmode="numeric">
     <button class="btn" id="vagas-salvar">Salvar</button>
     <button class="btn branco" onclick="fecharModal()">Cancelar</button>`);
@@ -1362,6 +1574,7 @@ async function telaAdms() {
   let adms = [];
   try { adms = (await dbList(`regioes/${S.perfil.regiaoId}/adms`)).filter(a => a.ativo !== false); }
   catch (e) { registrarErro("adms", "listar ADMs: " + (e.message || e)); }
+  if (S.telaAtual !== "adms") return; // saiu pelo logo/voltar enquanto carregava
   tela.innerHTML = `
     ${faixa("Administradores", S.perfil.regiaoNome)}
     <div class="cartao">
@@ -1496,17 +1709,20 @@ async function baixarPdfInscricoes(botao) {
 }
 
 /* ---------------- inscrições na ADM ---------------- */
-async function telaInscricoesAdm(modalidadeFiltro) {
+async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
   S.filtroInscAdmAtual = modalidadeFiltro;
+  S.generoInscAdmAtual = generoFiltro === "feminino" ? "feminino" : "masculino";
+  const genero = S.generoInscAdmAtual;
   S.telaAtual = "admInscricoes"; mostrarTopo(true);
   tela.innerHTML = `<div class="carregando">Carregando inscrições…</div>`;
   let times = [];
   try { times = await dbList(`regioes/${S.perfil.regiaoId}/times`); }
   catch (e) { registrarErro("admInscricoes", "listar times: " + (e.message || e)); }
+  if (S.telaAtual !== "admInscricoes") return; // saiu pelo logo/voltar enquanto carregava
   let selecionada = modalidadeFiltro;
   if (!selecionada) {
-    const comTime = window.MODALIDADES.find(m => times.some(t => t.modalidade === m.nome));
-    selecionada = comTime ? comTime.nome : window.MODALIDADES[0].nome;
+    const comInscricao = window.MODALIDADES.find(m => times.some(t => t.modalidade === m.nome));
+    selecionada = comInscricao ? comInscricao.nome : window.MODALIDADES[0].nome;
   }
   const pessoa = (p, capitao) => `
     <div class="linha-item pessoa-item">
@@ -1521,33 +1737,57 @@ async function telaInscricoesAdm(modalidadeFiltro) {
          href="https://wa.me/${whatsappDigitos(p.whats)}">WhatsApp</a>
       <button class="btn pequeno" data-contato="${esc(p.nome)}|${esc(p.whats)}">+ Contatos</button>
     </div>`;
+  const pessoasDe = docs => docs.reduce((a, t) =>
+    a + (ehInscricaoIndividual(t) ? 1 : 1 + (t.jogadores || []).length), 0);
+  const contagem = (modalidade, docs) => ehModalidadeIndividual(modalidade)
+    ? pessoasDe(docs) + (pessoasDe(docs) === 1 ? " inscrito" : " inscritos")
+    : docs.filter(t => !ehInscricaoIndividual(t)).length +
+      (docs.filter(t => !ehInscricaoIndividual(t)).length === 1 ? " time" : " times");
   const daModalidade = times.filter(t => t.modalidade === selecionada);
+  const doGenero = daModalidade.filter(t => generoDe(t) === genero);
+  const individuais = doGenero.filter(ehInscricaoIndividual);
+  const timesDoGenero = doGenero.filter(t => !ehInscricaoIndividual(t));
+  const individual = ehModalidadeIndividual(selecionada);
   tela.innerHTML = `
-    ${faixa("Inscrições", "Separadas por modalidade")}
+    ${faixa("Inscrições", "Separadas por modalidade e gênero")}
     <div class="cartao">
       <h2>PDF das inscrições</h2>
-      <p class="sub">Todas as modalidades com inscrições desta região, com nome, idade e contato de cada jogador.</p>
+      <p class="sub">Todas as modalidades com inscrições desta região, masculino e feminino separados, com nome, idade e contato de cada pessoa.</p>
       <div class="linha-botoes"><button class="btn pequeno" id="insc-pdf">Baixar PDF das inscrições</button></div>
     </div>
     ${window.MODALIDADES.map(m => {
-      const qtd = times.filter(t => t.modalidade === m.nome).length;
+      const docs = times.filter(t => t.modalidade === m.nome);
       return `<button class="mod-linha ${m.nome === selecionada ? "sel" : ""}" data-mod="${esc(m.nome)}">
-        ${esc(m.nome)}<span class="qtd">${qtd} ${qtd === 1 ? "time" : "times"} ›</span></button>`;
+        ${esc(m.nome)}<span class="qtd">${contagem(m.nome, docs)} ›</span></button>`;
     }).join("")}
-    <h2 class="secao-titulo">${esc(selecionada)} — por time</h2>
-    ${daModalidade.map(t => {
+    <h2 class="secao-titulo">${esc(selecionada)} — ${rotuloGenero(genero)}</h2>
+    <div class="filtro-genero">
+      ${["masculino", "feminino"].map(g => `
+        <button data-genero-adm="${g}" class="${g === genero ? "sel" : ""}">
+          ${rotuloGenero(g)} (${contagem(selecionada, daModalidade.filter(t => generoDe(t) === g))})
+        </button>`).join("")}
+    </div>
+    ${individuais.length ? `
+      <div class="cartao">
+        <h2>Inscritos individuais</h2>
+        <p class="sub">${esc(selecionada)} ${rotuloGenero(genero).toLowerCase()} • ${individuais.length} ${individuais.length === 1 ? "inscrito" : "inscritos"}, sem capitão nem time.</p>
+        ${individuais.map(t => pessoa(t.capitao || {}, false)).join("")}
+      </div>` : ""}
+    ${timesDoGenero.map(t => {
       const membros = 1 + (t.jogadores || []).length;
       return `<div class="cartao">
         <h2>${esc(t.nomeTime)}</h2>
-        <p class="sub">Capitão: ${esc(t.capitao && t.capitao.nome)} • ${membros} de ${t.vagas || vagasDe(selecionada)} vagas
+        <p class="sub">${esc(selecionada)} ${rotuloGenero(generoDe(t)).toLowerCase()} • Capitão: ${esc(t.capitao && t.capitao.nome)} • ${membros} de ${t.vagas || vagasDe(selecionada)} vagas
           • código ${esc(t._id)}</p>
         ${pessoa(t.capitao, true)}
         ${(t.jogadores || []).length ? `<p class="sub" style="margin-top:10px"><strong>Jogadores</strong></p>` +
           t.jogadores.map(j => pessoa(j, false)).join("") : ""}
       </div>`;
-    }).join("") || `<div class="cartao"><p class="sub">Nenhuma inscrição de ${esc(selecionada)} ainda nesta região.</p></div>`}
+    }).join("")}
+    ${!doGenero.length ? `<div class="cartao"><p class="sub">Nenhuma inscrição de ${esc(selecionada)} ${rotuloGenero(genero).toLowerCase()} ainda nesta região.</p></div>` : ""}
     <button class="btn branco" id="insc-voltar">Voltar à administração</button>`;
-  tela.querySelectorAll("[data-mod]").forEach(b => b.onclick = () => telaInscricoesAdm(b.dataset.mod));
+  tela.querySelectorAll("[data-mod]").forEach(b => b.onclick = () => telaInscricoesAdm(b.dataset.mod, genero));
+  tela.querySelectorAll("[data-genero-adm]").forEach(b => b.onclick = () => telaInscricoesAdm(selecionada, b.dataset.generoAdm));
   tela.querySelectorAll("[data-contato]").forEach(b => b.onclick = () => {
     const [nome, whats] = b.dataset.contato.split("|");
     salvarContato(nome, whats);
@@ -1792,6 +2032,19 @@ function telaCreditos() {
     • Símbolo do BMX — domínio público (Wikimedia Commons)</p>
     <button class="btn" onclick="fecharModal()">Fechar</button>`);
 }
+/* Tocar no símbolo/logo do canto superior esquerdo volta para a tela
+   inicial de qualquer tela (o topo é o mesmo em todas). Limpa a pilha
+   do voltar para o início virar a base de novo, sem empilhar a tela
+   de onde a pessoa saiu. Já estando no início, só sobe para o topo. */
+function voltarInicioPeloLogo() {
+  if (!S.perfil || S.telaAtual === "entrada") return;
+  fecharModal(); fecharPopRecado();
+  if (S.telaAtual === "inicio") { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+  voltandoSite = true;
+  try { telaInicio(); } finally { voltandoSite = false; }
+  pilhaSite.length = 0;
+}
+$("#btn-logo-inicio").onclick = voltarInicioPeloLogo;
 $("#btn-adm").onclick = abrirAdministracao;
 $("#btn-perfil").onclick = telaPerfil;
 $("#btn-creditos").onclick = telaCreditos;
@@ -1953,9 +2206,29 @@ function mostrarAvisoNotif() {
 
 /* ---------------- início do site ---------------- */
 async function iniciar() {
+  /* Entrada rápida (v1.9): intro curta (700 ms, pula ao tocar) e o site
+     carrega em paralelo atrás dela — a intro não soma com o tempo de
+     login/central, e o cartão "Também tem o aplicativo!" é só um cartão
+     no fim da página, sem bloquear nem atrasar a entrada. */
   const fill = $("#barrinha-fill");
   requestAnimationFrame(() => fill.style.width = "100%");
-  const esperaIntro = new Promise(r => setTimeout(r, PARAMS.has("semintro") ? 60 : 2400));
+  let resolverIntro;
+  const esperaIntro = new Promise(r => {
+    resolverIntro = r;
+    setTimeout(r, PARAMS.has("semintro") ? 60 : 700);
+  });
+  const intro = $("#intro");
+  if (intro) intro.addEventListener("click", () => resolverIntro(), { once: true });
+  let introEscondida = false;
+  const esconderIntro = () => {
+    if (introEscondida) return;
+    introEscondida = true;
+    $("#app").hidden = false;
+    const i = $("#intro");
+    if (i) { i.style.opacity = "0"; setTimeout(() => i.remove(), 200); }
+  };
+  esperaIntro.then(esconderIntro);
+  tela.innerHTML = `<div class="carregando">Entrando…</div>`;
   const codigoTime = PARAMS.get("time"), regiaoLink = PARAMS.get("regiao");
   if (codigoTime) {
     S.pendenteTime = { codigo: codigoTime.toUpperCase(), regiaoId: regiaoLink || "",
@@ -1963,16 +2236,14 @@ async function iniciar() {
   }
   if (DEMO) {
     demoSeed();
-    await esperaIntro;
-    $("#intro").style.opacity = "0";
-    setTimeout(() => $("#intro").remove(), 380);
-    $("#app").hidden = false;
     if (PARAMS.has("entrar")) { LS.set("entradaPendente", { nome: "Caio Almeida", regiaoNome: NOME_CAPITAL, regiaoId: ID_CAPITAL }); }
     S.user = { uid: "demo-dono", email: "dono@exemplo.com", photoURL: "" };
     if (PARAMS.has("entrada")) telaEntrada();
     else await depoisDoLogin();
     if (PARAMS.get("tela") === "admin") { S.papel = "dono"; telaAdmin(); }
-    if (PARAMS.get("tela") === "inscricao") telaCapitao("Futsal");
+    if (PARAMS.get("tela") === "inscricao") telaCapitao("Futsal", "masculino");
+    if (PARAMS.get("tela") === "genero") telaEscolhaGenero("Futsal");
+    if (PARAMS.get("tela") === "individual") telaIndividual("Natação", "feminino");
     if (PARAMS.get("tela") === "adms") telaAdms();
     if (PARAMS.get("tela") === "inscricoes") telaInscricoesAdm(null);
     if (PARAMS.get("tela") === "dono") telaDono();
@@ -1988,10 +2259,6 @@ async function iniciar() {
   auth.onAuthStateChanged(async user => {
     if (primeira) {
       primeira = false;
-      await esperaIntro;
-      $("#intro").style.opacity = "0";
-      setTimeout(() => { const i = $("#intro"); if (i) i.remove(); }, 380);
-      $("#app").hidden = false;
       enviarErros().catch(() => {});
     }
     if (user) {
