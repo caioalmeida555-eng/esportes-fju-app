@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Esportes FJU</title>
+<meta name="description" content="Comunicação, eventos e inscrições esportivas da FJU">
+<meta name="theme-color" content="#0b6b34">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Esportes FJU">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="intro" aria-hidden="true">
+  <div class="circulo c1"></div><div class="circulo c2"></div>
+  <img src="icons/logo.png" alt="" class="intro-logo">
+  <h1>ESPORTES FJU</h1>
+  <p>Comunicação • Eventos • Jogos</p>
+  <div class="barrinha"><div id="barrinha-fill"></div></div>
+</div>
+
+<div id="app" hidden>
+  <header id="topo" hidden>
+    <img src="icons/logo.png" alt="" class="topo-logo">
+    <div class="topo-titulos">
+      <strong>Esportes FJU</strong>
+      <span id="topo-cidade"></span>
+    </div>
+    <button id="btn-sino" class="topo-btn" title="Mensagens da região" aria-label="Mensagens da região">
+      <span class="sino">🔔</span><span id="sino-ponto" hidden></span>
+    </button>
+    <button id="btn-adm" class="topo-btn adm" title="Administração" aria-label="Administração">
+      <span class="engrenagem">⚙️</span><small>ADM</small>
+    </button>
+    <button id="btn-perfil" class="perfil" title="Meu perfil" aria-label="Meu perfil"></button>
+  </header>
+  <main id="tela"></main>
+  <section id="aviso-notif" class="aviso-notif" hidden></section>
+  <section id="baixar-app" class="baixar-app">
+    <img src="icons/logo.png" alt="" class="baixar-logo">
+    <div class="baixar-textos">
+      <strong>Também tem o aplicativo!</strong>
+      <span id="baixar-frase">Baixe o app Esportes FJU no seu Android e tenha tudo no celular.</span>
+      <small>Versão 1.8 • 2,99 MB • Ao abrir o arquivo, toque em Permitir e depois em Instalar.</small>
+    </div>
+    <a id="btn-baixar-app" class="btn-baixar" href="https://github.com/caioalmeida555-eng/esportes-fju-app/releases/download/v1.8/EsportesFJU-v1.8.apk">Baixar o aplicativo Android</a>
+  </section>
+  <footer id="rodape" hidden>
+    <button id="btn-creditos" class="link">Créditos dos ícones</button>
+    <span>Esportes FJU</span>
+  </footer>
+</div>
+
+<div id="pop-recado" hidden></div>
+<div id="modal-fundo" hidden><div id="modal" role="dialog" aria-modal="true"></div></div>
+<div id="toast" hidden></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script src="js/config.js"></script>
+<script src="js/dados.js"></script>
+<script src="js/pdf-inscricoes.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

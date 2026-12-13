@@ -1,0 +1,53 @@
+// Service worker leve do Esportes FJU: guarda a casca do site para abrir
+// rápido e funcionar como app na tela inicial. Dados vêm sempre da central.
+const CACHE = "esportes-fju-v11";
+const CASCA = ["./", "index.html", "css/style.css", "js/config.js", "js/dados.js", "js/pdf-inscricoes.js", "js/jspdf.umd.min.js", "js/app.js",
+  "manifest.webmanifest", "icons/logo.png", "icons/icon-192.png", "icons/icon-512.png"];
+self.addEventListener("install", e => {
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(CASCA)).then(() => self.skipWaiting()));
+});
+self.addEventListener("activate", e => {
+  e.waitUntil(caches.keys().then(chaves =>
+    Promise.all(chaves.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+});
+self.addEventListener("fetch", e => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== "GET" || url.origin !== location.origin) return; // central sempre ao vivo
+  e.respondWith(
+    fetch(e.request).then(resp => {
+      const copia = resp.clone();
+      caches.open(CACHE).then(c => c.put(e.request, copia));
+      return resp;
+    }).catch(() => caches.match(e.request).then(r => r || caches.match("index.html")))
+  );
+});
+
+/* ---------- notificações (Web Push) ---------- */
+self.addEventListener("push", e => {
+  let dados = {};
+  try { dados = e.data ? e.data.json() : {}; } catch (err) { dados = { corpo: e.data ? e.data.text() : "" }; }
+  const titulo = dados.titulo || "Esportes FJU";
+  e.waitUntil(self.registration.showNotification(titulo, {
+    body: dados.corpo || "Tem recado novo do líder da sua região.",
+    icon: "icons/icon-192.png",
+    badge: "icons/icon-192.png",
+    tag: "recado-fju",
+    renotify: true,
+    data: { url: dados.url || "./" }
+  }));
+});
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  const destino = (e.notification.data && e.notification.data.url) || "./";
+  e.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true }).then(janelas => {
+    for (const j of janelas) { if ("focus" in j) { j.navigate(destino).catch(() => {}); return j.focus(); } }
+    return clients.openWindow(destino);
+  }));
+});
+self.addEventListener("pushsubscriptionchange", e => {
+  // O navegador trocou a assinatura: refaz com a mesma chave; o site salva
+  // a nova na central na próxima abertura (precisa do login da pessoa).
+  const chave = e.oldSubscription && e.oldSubscription.options
+    ? e.oldSubscription.options.applicationServerKey : null;
+  if (chave) e.waitUntil(self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chave }).catch(() => {}));
+});
