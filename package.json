@@ -1,0 +1,10 @@
+{
+  "name": "esportes-fju-remetente-notificacoes",
+  "private": true,
+  "type": "module",
+  "description": "Remetente gratuito (GitHub Actions) das notificações Web Push do site Esportes FJU",
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "web-push": "^3.6.7"
+  }
+}
