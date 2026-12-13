@@ -1,11 +1,20 @@
-name: Notificações do site Esportes FJU
+name: Notificações do Esportes FJU (site e aplicativo)
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    # De hora em hora: o script fica em loop conferindo a cada 60 segundos
+    # por ~55 minutos (o cron do GitHub atrasa demais para intervalos
+    # curtos; quem espera é o script).
+    - cron: "0 * * * *"
   workflow_dispatch:
+# Nunca dois remetentes ao mesmo tempo (não duplicar notificação); a
+# execução seguinte espera a atual terminar.
+concurrency:
+  group: remetente-notificacoes
+  cancel-in-progress: false
 jobs:
   enviar:
     runs-on: ubuntu-latest
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -13,9 +22,11 @@ jobs:
           node-version: "20"
       - name: Instalar dependências
         run: npm install --no-audit --no-fund
-      - name: Conferir recados novos e notificar
+      - name: Conferir recados novos e notificar (loop de ~55 min)
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_PUBLIC_KEY: "BGrlmI2E_cTFJqggslj1glt1ntrhi7-bivqpiqyzX-5CosI5ijgeOICzwUu_OYr2jNtXceRo0JDTYTUnmza_mG8"
+          INTERVALO_SEGUNDOS: "60"
+          DURACAO_MINUTOS: "55"
         run: node enviar-notificacoes.mjs
