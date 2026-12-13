@@ -184,8 +184,10 @@ img{max-width:100%}
   width:48px;height:48px;cursor:pointer;flex:none;margin-left:-12px}
 
 /* ---------- v1.8: mensagem do ADM, vagas resumidas, menor ---------- */
-.msg-adm{border-left:6px solid var(--verde-medio)}
-.msg-adm .assinatura{color:var(--verde-escuro);font-weight:800;font-size:13px;letter-spacing:.02em}
+.msg-adm{display:block;border-left:6px solid var(--verde-medio)}
+.msg-adm-topo{display:flex;gap:14px;align-items:center}
+.msg-adm .assinatura{color:var(--cinza);font-size:13px}
+.msg-adm .texto{margin-top:8px}
 .vagas-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;background:none;padding:0;font-size:19px;font-weight:800;color:var(--texto)}
 .vagas-toggle-acao{flex:none;background:var(--circulo);color:var(--verde-escuro);font-size:14px;font-weight:800;padding:8px 14px;border-radius:99px}
 .pessoa-menor{color:#c0392b;font-weight:800;font-size:12px;letter-spacing:.06em;white-space:nowrap}
