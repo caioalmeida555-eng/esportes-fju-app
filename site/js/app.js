@@ -7,7 +7,7 @@
 const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
-const VERSAO_SITE = "site-1.13";
+const VERSAO_SITE = "site-1.15";
 const VERSAO_APP_ATUAL = "1.9"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
@@ -436,7 +436,7 @@ function telaEntrada() {
   const pendente = LS.get("entradaPendente", {});
   const cidadeInicial = (S.pendenteTime && S.pendenteTime.regiaoNome) || pendente.regiaoNome || "";
   tela.innerHTML = `
-    <img class="entrada-logo" src="icons/logo.png" alt="Esportes FJU">
+    <img class="entrada-logo" src="icons/logo.png?v=2" alt="Esportes FJU">
     <h1 class="entrada-titulo">Esportes FJU</h1>
     <p class="entrada-sub">Comunicação • Eventos • Jogos</p>
     <div class="cartao">
@@ -493,10 +493,13 @@ async function entrarComGoogle() {
     throw e;
   }
 }
+function comTimeout(promessa, ms, reserva) {
+  return Promise.race([promessa, new Promise(r => setTimeout(() => r(reserva), ms))]);
+}
 async function depoisDoLogin() {
   const pendente = LS.get("entradaPendente", null);
   let perfil = null;
-  try { perfil = await dbGet(`usuarios/${S.user.uid}`); } catch (e) { /* sem internet: usa o guardado */ }
+  try { perfil = await comTimeout(dbGet(`usuarios/${S.user.uid}`), 2500, null); } catch (e) { /* sem internet: usa o guardado */ }
   if (pendente && pendente.nome && pendente.regiaoNome) {
     perfil = { nomeCompleto: pendente.nome, email: S.user.email || "", regiaoId: pendente.regiaoId, regiaoNome: pendente.regiaoNome, atualizadoEm: Date.now() };
     await dbSet(`usuarios/${S.user.uid}`, perfil);
@@ -508,11 +511,17 @@ async function depoisDoLogin() {
   if (!perfil || !perfil.regiaoId) { telaEntrada(); return; }
   S.perfil = perfil;
   LS.set("perfil", { uid: S.user.uid, perfil });
-  try {
-    const dono = await dbGet("config/dono");
-    S.ehDono = !!(dono && dono.uid === S.user.uid);
-  } catch (e) { S.ehDono = false; }
-  await carregarRegiao();
+  /* Entrada na hora: mostra o conteúdo guardado da última visita e
+     sincroniza atrás; ninguém fica preso no "Entrando…". */
+  const cacheRegiao = LS.get("regiaoCache", null);
+  if (cacheRegiao && cacheRegiao.id === perfil.regiaoId && !S.pendenteTime) {
+    S.regiao = cacheRegiao.doc; S.banner = null; S.carrossel = [];
+    telaInicio();
+  }
+  const pDono = comTimeout(dbGet("config/dono"), 2500, null)
+    .then(dono => { S.ehDono = !!(dono && dono.uid === S.user.uid); })
+    .catch(() => { S.ehDono = false; });
+  await Promise.all([pDono, carregarRegiao()]);
   mostrarAvisoNotif(); sincronizarAssinaturaPush();
   if (S.pendenteTime) { const p = S.pendenteTime; S.pendenteTime = null; telaJogador(p.codigo); }
   else { telaInicio(); mostrarNovidadesSeAtualizou(); }
@@ -522,20 +531,30 @@ async function depoisDoLogin() {
 async function carregarRegiao() {
   const id = S.perfil.regiaoId;
   let doc = null;
-  try { doc = await dbGet(`regioes/${id}`); } catch (e) { registrarErro("inicio", "ler região: " + (e.message || e)); }
+  try { doc = await comTimeout(dbGet(`regioes/${id}`), 3000, null); } catch (e) { registrarErro("inicio", "ler região: " + (e.message || e)); }
+  if (doc) LS.set("regiaoCache", { id, doc });
+  else { const c = LS.get("regiaoCache", null); if (c && c.id === id) doc = c.doc; }
   S.regiao = doc || { nome: S.perfil.regiaoNome, mensagem: "", mensagemTs: 0, mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0, vagas: {}, liderUid: "", liderNome: "", bannerVersao: 0, carrosselVersoes: [] };
   S.banner = null; S.carrossel = [];
   try {
-    if (S.regiao.bannerVersao) {
-      const img = await dbGet(`regioes/${id}/imagens/banner`);
-      if (img && img.base64) S.banner = "data:image/jpeg;base64," + img.base64;
-    }
+    /* Imagens em paralelo com teto de tempo: antes eram uma a uma
+       (banner + até 15 do carrossel) segurando a entrada. */
     const versoes = S.regiao.carrosselVersoes || [];
+    const pedidos = [];
+    if (S.regiao.bannerVersao) pedidos.push(
+      comTimeout(dbGet(`regioes/${id}/imagens/banner`), 4000, null)
+        .then(img => { if (img && img.base64) S.banner = "data:image/jpeg;base64," + img.base64; })
+        .catch(() => {}));
+    const car = [];
     for (let i = 0; i < Math.min(versoes.length, MAX_CARROSSEL); i++) {
       if (!versoes[i]) continue;
-      const img = await dbGet(`regioes/${id}/imagens/car${i}`);
-      if (img && img.base64) S.carrossel.push("data:image/jpeg;base64," + img.base64);
+      const idx = i;
+      pedidos.push(comTimeout(dbGet(`regioes/${id}/imagens/car${idx}`), 4000, null)
+        .then(img => { if (img && img.base64) car[idx] = "data:image/jpeg;base64," + img.base64; })
+        .catch(() => {}));
     }
+    await Promise.all(pedidos);
+    S.carrossel = car.filter(Boolean);
   } catch (e) { registrarErro("inicio", "ler imagens: " + (e.message || e)); }
   const vista = LS.get("msgVistaTs", 0), vistaAdm = LS.get("msgAdmVistaTs", 0);
   const novaLider = !!(S.regiao.mensagem && S.regiao.mensagemTs > vista);
@@ -683,7 +702,7 @@ function telaInicio() {
   const r = S.regiao || {};
   const bannerHtml = S.banner
     ? `<div class="banner"><img src="${S.banner}" alt="Banner do evento"></div>`
-    : `<div class="banner"><div class="banner-vazio"><img src="icons/logo.png" alt="">
+    : `<div class="banner"><div class="banner-vazio"><img src="icons/logo.png?v=2" alt="">
          <strong>CAMPEONATO<br>FJU</strong><span>O banner do evento aparece aqui</span></div></div>`;
   const msgHtml = r.mensagem ? `
     <div class="cartao msg-lider">
@@ -1670,7 +1689,7 @@ function imagemParaDataUrl(src) {
   });
 }
 async function logoDataUrl() {
-  const resp = await fetch("icons/logo.png");
+  const resp = await fetch("icons/logo.png?v=2");
   const blob = await resp.blob();
   return new Promise((resolve, reject) => {
     const leitor = new FileReader();
@@ -2223,7 +2242,7 @@ async function iniciar() {
   let resolverIntro;
   const esperaIntro = new Promise(r => {
     resolverIntro = r;
-    setTimeout(r, PARAMS.has("semintro") ? 60 : 700);
+    setTimeout(r, PARAMS.has("semintro") ? 60 : 400);
   });
   const intro = $("#intro");
   if (intro) intro.addEventListener("click", () => resolverIntro(), { once: true });
@@ -2260,7 +2279,7 @@ async function iniciar() {
   firebase.initializeApp(window.FIREBASE_CONFIG);
   auth = firebase.auth();
   db = firebase.firestore();
-  try { await auth.getRedirectResult(); } catch (e) {
+  try { await comTimeout(auth.getRedirectResult(), 2500, null); } catch (e) {
     registrarErro("entrada", "retorno do login: " + (e.code || "") + " " + (e.message || e));
   }
   let primeira = true;
