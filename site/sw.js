@@ -1,8 +1,8 @@
 // Service worker leve do Esportes FJU: guarda a casca do site para abrir
 // rápido e funcionar como app na tela inicial. Dados vêm sempre da central.
-const CACHE = "esportes-fju-v14";
+const CACHE = "esportes-fju-v16";
 const CASCA = ["./", "index.html", "css/style.css", "js/config.js", "js/dados.js", "js/pdf-inscricoes.js", "js/jspdf.umd.min.js", "js/app.js",
-  "manifest.webmanifest", "icons/logo.png", "icons/icon-192.png", "icons/icon-512.png"];
+  "manifest.webmanifest", "icons/logo.png?v=2", "icons/icon-192.png?v=2", "icons/icon-512.png?v=2"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(CASCA)).then(() => self.skipWaiting()));
 });
@@ -39,8 +39,8 @@ self.addEventListener("push", e => {
   const titulo = dados.titulo || "Esportes FJU";
   e.waitUntil(self.registration.showNotification(titulo, {
     body: dados.corpo || "Tem recado novo do líder da sua região.",
-    icon: "icons/icon-192.png",
-    badge: "icons/icon-192.png",
+    icon: "icons/icon-192.png?v=2",
+    badge: "icons/icon-192.png?v=2",
     tag: "recado-fju",
     renotify: true,
     data: { url: dados.url || "./" }
