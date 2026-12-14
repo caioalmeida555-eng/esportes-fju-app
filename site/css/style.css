@@ -203,3 +203,59 @@ img{max-width:100%}
 .filtro-genero{display:flex;gap:10px;margin-bottom:14px}
 .filtro-genero button{flex:1;background:#fff;color:var(--verde-escuro);border-radius:99px;padding:13px 10px;font-weight:800;box-shadow:var(--sombra)}
 .filtro-genero button.sel{background:var(--verde);color:#fff}
+
+/* ---------- v2.0: banner empilhado, vídeo, torneio ---------- */
+.banner-pilha{margin-bottom:14px}
+.banner-cartas{display:grid;padding:6px 34px 0}
+.banner-carta{grid-area:1/1;border-radius:26px;overflow:hidden;box-shadow:0 10px 28px rgba(7,80,42,.28);background:var(--verde-escuro);transition:transform .55s ease,opacity .55s ease;align-self:start}
+.banner-carta img{display:block;width:100%;height:auto;pointer-events:none;user-select:none}
+.banner-carta.frente{transform:none;opacity:1;z-index:3}
+.banner-carta.atras-direita{transform:translateX(38px) scale(.93);opacity:.9;z-index:2}
+.banner-carta.atras-esquerda{transform:translateX(-38px) scale(.93);opacity:.9;z-index:1}
+.banner-carta.escondida{transform:scale(.9);opacity:0;z-index:0;pointer-events:none}
+.banner-pontos{display:flex;justify-content:center;gap:7px;margin-top:12px}
+.banner-pontos button{width:11px;height:11px;border-radius:50%;border:2px solid var(--verde);background:transparent;padding:0}
+.banner-pontos button.ativo{background:var(--verde)}
+.thumb-banner{width:44px;height:58px}
+.previa-banners{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px}
+.video-semana{border-radius:22px;overflow:hidden;box-shadow:var(--sombra);background:#000;aspect-ratio:16/9;margin-bottom:6px}
+.video-semana iframe{display:block;width:100%;height:100%;border:0}
+.torneio-abas{display:flex;gap:10px;overflow-x:auto;padding:2px 2px 10px;scrollbar-width:none}
+.torneio-abas::-webkit-scrollbar{display:none}
+.torneio-aba{flex:none;background:#fff;color:var(--verde-escuro);border:2px solid #cfe6d6;border-radius:99px;padding:11px 20px;font-weight:800;box-shadow:var(--sombra)}
+.torneio-aba.sel{background:var(--verde);color:#fff;border-color:var(--verde)}
+.torneio-check{flex:none;width:34px;height:34px;border-radius:50%;background:var(--verde);color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center}
+.torneio-selo{flex:none;background:var(--circulo);color:var(--verde-escuro);font-weight:800;font-size:13px;padding:7px 13px;border-radius:99px}
+.torneio-selo.forte{background:var(--verde);color:#fff}
+.torneio-grade{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.torneio-times{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+@media(max-width:430px){.torneio-times{grid-template-columns:1fr}}
+.torneio-chip{display:flex;align-items:center;gap:10px;background:#fff;border-radius:18px;padding:12px 14px;box-shadow:var(--sombra);min-width:0}
+.torneio-chip .cresce{flex:1;min-width:0}
+.torneio-chip .mini{color:var(--cinza);font-size:13px}
+.torneio-inicial{flex:none;width:38px;height:38px;border-radius:50%;background:var(--circulo);color:var(--verde-escuro);font-weight:900;display:flex;align-items:center;justify-content:center}
+.torneio-remover{flex:none;width:34px;height:34px;border-radius:50%;background:#fdf0ee;color:var(--vermelho);font-size:20px;font-weight:800;line-height:1}
+.torneio-modo{display:flex;gap:10px;margin-top:10px}
+.torneio-modo button{flex:1;background:#fff;color:var(--verde-escuro);border:2px solid var(--verde);border-radius:99px;padding:13px 10px;font-weight:800;font-size:16px}
+.torneio-modo button.sel{background:var(--verde);color:#fff}
+.torneio-rodada{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:22px;color:var(--verde-escuro);margin:18px 4px 10px}
+.torneio-rodada span{color:var(--cinza);font-size:14px;font-weight:400}
+.torneio-jogo{display:flex;align-items:center;gap:8px;background:#fff;border-radius:20px;padding:12px 14px;margin-bottom:8px;box-shadow:var(--sombra)}
+.torneio-numero{flex:none;background:#f5b921;color:#4a3200;font-weight:900;font-size:13px;padding:6px 10px;border-radius:99px}
+.torneio-time{flex:1;min-width:0;text-align:left;border-radius:14px;padding:8px 10px}
+.torneio-time:last-child{text-align:right}
+.torneio-time strong{display:block;font-size:17px;overflow-wrap:anywhere}
+.torneio-time span{display:block;color:var(--cinza);font-size:13px}
+.torneio-time.venceu{background:var(--circulo)}
+.torneio-time.venceu strong{color:var(--verde-escuro)}
+.torneio-time.perdeu{opacity:.45}
+.torneio-x{flex:none;width:32px;height:32px;border-radius:50%;background:var(--verde-escuro);color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center}
+.torneio-folga{display:flex;align-items:center;gap:10px;background:#eef6f0;border:2px dashed var(--verde-medio);border-radius:20px;padding:14px 16px;margin-bottom:8px}
+.torneio-folga .cresce{flex:1;min-width:0}
+.torneio-folga .mini{color:var(--cinza);font-size:13px}
+.torneio-corrigir{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:-2px 4px 12px;color:var(--cinza);font-size:14px}
+.torneio-campeao{background:var(--verde-escuro);color:#fff;border-radius:26px;padding:26px 18px;text-align:center;margin:18px 0 14px;box-shadow:var(--sombra)}
+.torneio-campeao .trofeu{font-size:64px;line-height:1.1}
+.torneio-campeao strong{display:block;font-size:26px;letter-spacing:.02em;overflow-wrap:anywhere}
+.torneio-campeao span{opacity:.9}
+.aviso-torneo{background:#fdf6e0;border:1px solid #f0dfae;color:#6b5200;border-radius:18px;padding:14px 16px;margin-bottom:14px;font-size:15px}
