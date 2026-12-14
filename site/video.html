@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Vídeo da semana — Esportes FJU</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #10231a; overflow: hidden; }
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #aviso { color: #fff; font-family: system-ui, sans-serif; text-align: center; padding: 24px; }
+</style>
+</head>
+<body>
+<div id="aviso">Carregando o vídeo…</div>
+<script>
+  // Página real (origem https) com o player embutido: é o caminho de
+  // reserva do aplicativo Android (v2.3). O YouTube exige o Referer de
+  // quem embute; numa página de verdade o navegador manda sozinho,
+  // igual acontece no site. Só aceita ID de vídeo válido (11 chars).
+  (function () {
+    var m = /[?&]v=([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/.exec(location.search);
+    if (!m) { document.getElementById("aviso").textContent = "Vídeo não encontrado."; return; }
+    var f = document.createElement("iframe");
+    f.src = "https://www.youtube-nocookie.com/embed/" + m[1] + "?rel=0&playsinline=1";
+    f.title = "Vídeo da semana";
+    f.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen";
+    f.allowFullscreen = true;
+    f.referrerPolicy = "strict-origin-when-cross-origin";
+    document.body.appendChild(f);
+  })();
+</script>
+</body>
+</html>
