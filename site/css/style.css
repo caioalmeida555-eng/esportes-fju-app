@@ -96,7 +96,8 @@ img{max-width:100%}
 .msg-lider .texto{margin-top:5px;font-size:16px;white-space:pre-wrap;word-break:break-word}
 .secao-titulo{font-size:23px;margin:20px 4px 4px}
 .secao-sub{color:var(--cinza);margin:0 4px 12px;font-size:15px}
-.carrossel{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 2px 8px;scrollbar-width:none}
+.carrossel{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 2px 8px;scrollbar-width:none;cursor:grab;touch-action:pan-x pan-y}
+.carrossel.arrastando{cursor:grabbing;scroll-snap-type:none}
 .carrossel::-webkit-scrollbar{display:none}
 .carrossel figure{flex:0 0 72%;scroll-snap-align:start;border-radius:22px;overflow:hidden;box-shadow:var(--sombra);background:#fff}
 @media(min-width:700px){.carrossel figure{flex-basis:44%}}
@@ -205,7 +206,7 @@ img{max-width:100%}
 .filtro-genero button.sel{background:var(--verde);color:#fff}
 
 /* ---------- v2.0: banner empilhado, vídeo, torneio ---------- */
-.banner-pilha{margin-bottom:14px}
+.banner-pilha{margin-bottom:14px;touch-action:pan-y;cursor:grab}
 .banner-cartas{display:grid;padding:6px 34px 0}
 .banner-carta{grid-area:1/1;border-radius:26px;overflow:hidden;box-shadow:0 10px 28px rgba(7,80,42,.28);background:var(--verde-escuro);transition:transform .55s ease,opacity .55s ease;align-self:start}
 .banner-carta img{display:block;width:100%;height:auto;pointer-events:none;user-select:none}
