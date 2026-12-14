@@ -8,8 +8,8 @@ const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
 const MAX_BANNERS = 10;
-const VERSAO_SITE = "site-2.5";
-const VERSAO_APP_ATUAL = "2.5"; // versão do app anunciada no botão de baixar
+const VERSAO_SITE = "site-2.6";
+const VERSAO_APP_ATUAL = "2.6"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
 const DONO_HASH = "57845615db4d21e928a66b65333a704d8eb1999bfbcfed188fa6f70dc332c6ed";
@@ -677,10 +677,11 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 2.5:</p>
+    <p class="sub">Novidades da versão 2.6:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li><strong>Vídeo da semana no aplicativo corrigido</strong>: agora ele carrega primeiro pela página do nosso site, do mesmo jeito que já funcionava aqui, e só considera carregado quando o player avisa que está pronto.</li>
-      <li>Baixe o <strong>aplicativo atualizado (versão 2.5)</strong> pelo botão aqui do site para ter a correção também no Android.</li>
+      <li><strong>Vídeo da semana no aplicativo</strong>: agora aparece a capa do vídeo com botão de play — toque para tentar tocar ali mesmo; se não carregar, volta para a capa e dá para abrir no YouTube. Aqui no site continua tocando dentro da página.</li>
+      <li><strong>Banner e carrossel</strong>: arraste para o lado para voltar ou avançar nas imagens quando quiser.</li>
+      <li>Baixe o <strong>aplicativo atualizado (versão 2.6)</strong> pelo botão aqui do site para ter a correção também no Android.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -873,10 +874,33 @@ function iniciarCarrosselAutomatico(car) {
     if (carrosselTimer) { clearTimeout(carrosselTimer); carrosselTimer = null; }
   };
   const retomar = () => {
+    segurando = false; // tirou o dedo: volta a contar o tempo normal
     idx = Math.max(0, Math.min(total - 1, Math.round(car.scrollLeft / passo())));
     agendar();
   };
-  car.addEventListener("pointerdown", pausar);
+  // v2.6: arrastar com o mouse tambem volta/avanca (toque ja rola
+  // nativo); pausa enquanto interage e retoma depois de soltar
+  let arrasto = null, segurando = false;
+  car.addEventListener("pointerdown", e => {
+    segurando = true; pausar(); // tocar e segurar pausa a troca
+    if (e.pointerType === "mouse")
+      arrasto = { x: e.clientX, left: car.scrollLeft };
+  });
+  car.addEventListener("pointermove", e => {
+    if (!arrasto) return;
+    car.classList.add("arrastando");
+    car.scrollLeft = arrasto.left - (e.clientX - arrasto.x);
+  });
+  const fimArrasto = () => {
+    if (arrasto) {
+      arrasto = null;
+      car.classList.remove("arrastando");
+      idx = Math.max(0, Math.min(total - 1, Math.round(car.scrollLeft / passo())));
+      car.scrollTo({ left: idx * passo(), behavior: "smooth" });
+    }
+  };
+  car.addEventListener("pointerup", fimArrasto);
+  car.addEventListener("pointercancel", fimArrasto);
   car.addEventListener("pointerup", retomar);
   car.addEventListener("pointercancel", retomar);
   car.addEventListener("touchend", retomar, { passive: true });
@@ -897,7 +921,7 @@ function iniciarBannerEmpilhado(pilha) {
   const pontos = [...pilha.querySelectorAll(".banner-pontos button")];
   const total = cartas.length;
   if (total <= 1) return;
-  let idx = 0, pausado = false, toqueX = null;
+  let idx = 0, pausado = false, toqueX = null, segurando = false;
   function desenhar() {
     cartas.forEach((carta, i) => {
       let d = i - idx;
@@ -922,18 +946,23 @@ function iniciarBannerEmpilhado(pilha) {
   }
   function irPara(i) { idx = ((i % total) + total) % total; desenhar(); agendar(); }
   const pausar = () => { pausado = true; if (bannerTimer) { clearTimeout(bannerTimer); bannerTimer = null; } };
-  const retomar = () => { pausado = false; agendar(); };
-  pilha.addEventListener("pointerdown", e => { toqueX = e.clientX; pausar(); });
+  const retomar = () => { if (segurando) return; pausado = false; agendar(); };
+  // tocar e SEGURAR pausa a troca (para ler); arrastar volta/avanca;
+  // ao tirar o dedo, volta a contar o tempo normal e continua
+  pilha.addEventListener("pointerdown", e => {
+    toqueX = e.clientX; segurando = true; pausar();
+    try { pilha.setPointerCapture(e.pointerId); } catch (err) {}
+  });
   const soltar = e => {
     if (toqueX !== null && e.clientX !== undefined) {
       const dx = e.clientX - toqueX;
       if (dx <= -40) irPara(idx + 1);
       else if (dx >= 40) irPara(idx - 1);
     }
-    toqueX = null; retomar();
+    toqueX = null; segurando = false; retomar();
   };
   pilha.addEventListener("pointerup", soltar);
-  pilha.addEventListener("pointercancel", () => { toqueX = null; retomar(); });
+  pilha.addEventListener("pointercancel", () => { toqueX = null; segurando = false; retomar(); });
   pilha.addEventListener("mouseenter", pausar);
   pilha.addEventListener("mouseleave", retomar);
   pilha.addEventListener("focusin", pausar);
