@@ -8,8 +8,8 @@ const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
 const MAX_BANNERS = 10;
-const VERSAO_SITE = "site-2.3";
-const VERSAO_APP_ATUAL = "2.3"; // versão do app anunciada no botão de baixar
+const VERSAO_SITE = "site-2.4";
+const VERSAO_APP_ATUAL = "2.4"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
 const DONO_HASH = "57845615db4d21e928a66b65333a704d8eb1999bfbcfed188fa6f70dc332c6ed";
@@ -677,12 +677,10 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 2.3:</p>
+    <p class="sub">Novidades da versão 2.4:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li><strong>Vídeo da semana no aplicativo</strong>: o player agora carrega dentro do app do jeito que o YouTube exige, com tentativas automáticas se uma falhar.</li>
-      <li><strong>Aviso de torneio antigo persistente</strong>: se o torneio passar de 30 dias, o aviso para excluir aparece na tela inicial, na administração e na tela do torneio, toda vez que o líder/organizador abrir o site — e só some quando o torneio for excluído.</li>
-      <li><strong>PDF final do torneio</strong>: quando houver campeão, botão para baixar o PDF com participantes, passo a passo das rodadas e o campeão em destaque.</li>
-      <li>Baixe o <strong>aplicativo atualizado (versão 2.3)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
+      <li><strong>Mensagem do ADM corrigida</strong>: agora o dono também publica, edita e remove no espaço do ADM (assinado com o nome dele), igual ao ADM com a mensagem dele. O líder continua podendo remover.</li>
+      <li>Baixe o <strong>aplicativo atualizado (versão 2.4)</strong> pelo botão aqui do site para ter a correção também no Android.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -1626,16 +1624,16 @@ function telaAdmin() {
            </div>`}
       <p style="margin-top:14px"><strong>Mensagem do ADM</strong>${r.mensagemAdm ? ` <span class="mini" style="color:var(--cinza)">${esc(assinaturaAdm(r.mensagemAdmNome))}</span>` : ""}</p>
       ${r.mensagemAdm ? `<p>${esc(r.mensagemAdm)}</p>` : `<p class="sub">Nenhuma mensagem do ADM ainda.</p>`}
-      ${papel === "adm"
-        ? (!r.mensagemAdm || slug(r.mensagemAdmNome || "") === slug(S.nomeAdm || "")
+      ${papel === "adm" || papel === "dono"
+        ? (papel === "dono" || !r.mensagemAdm || slug(r.mensagemAdmNome || "") === slug(S.nomeAdm || "")
             ? `<div class="linha-botoes">
-                 <button class="btn pequeno" id="adm-msg-adm">${r.mensagemAdm ? "Editar minha mensagem" : "Escrever minha mensagem"}</button>
+                 <button class="btn pequeno" id="adm-msg-adm">${r.mensagemAdm ? (papel === "dono" ? "Editar mensagem" : "Editar minha mensagem") : "Escrever mensagem"}</button>
                  ${r.mensagemAdm ? `<button class="btn pequeno perigo" id="adm-msg-adm-remover">Remover</button>` : ""}
                </div>`
-            : `<p class="sub">Esta mensagem é de ${esc(assinaturaAdm(r.mensagemAdmNome))}: só ele (ou o líder) pode editar ou remover.</p>`)
+            : `<p class="sub">Esta mensagem é de ${esc(assinaturaAdm(r.mensagemAdmNome))}: só ele (ou o líder/dono) pode editar ou remover.</p>`)
         : (r.mensagemAdm
             ? `<div class="linha-botoes"><button class="btn pequeno perigo" id="adm-msg-adm-remover">Remover mensagem do ADM</button></div>`
-            : "")}
+            : `<p class="sub">Quem publica aqui é o ADM (e o dono), assinado com o nome.</p>`)}
     </div>
     <div class="cartao">
       <h2>Grupo de WhatsApp da região</h2>
@@ -1930,9 +1928,16 @@ function podeMexerMensagem(espaco, acao) {
   const papel = S.papel || "";
   if (espaco === "lider") return papel === "lider" || papel === "dono";
   if (acao === "remover" && (papel === "lider" || papel === "dono")) return true;
+  if (papel === "dono") return true; // dono também posta/edita no espaço do ADM (v2.4)
   if (papel !== "adm") return false;
   const atual = S.regiao && S.regiao.mensagemAdm;
   return !atual || slug(S.regiao.mensagemAdmNome || "") === slug(S.nomeAdm || "");
+}
+function autorMensagemAdm() {
+  // ADM assina com o nome dele; dono assina com o nome do perfil (v2.4)
+  if ((S.papel || "") === "dono")
+    return ((S.perfil && S.perfil.nomeCompleto) || "").trim() || "Dono";
+  return S.nomeAdm || "";
 }
 function escreverMensagem(espaco) {
   if (!podeMexerMensagem(espaco, "escrever")) {
@@ -1943,7 +1948,7 @@ function escreverMensagem(espaco) {
   const ehAdm = espaco === "adm";
   abrirModal(`
     <h2>${ehAdm ? "Mensagem do ADM" : "Mensagem do líder"}</h2>
-    <p class="sub">Vai como recado para todos de ${esc(S.perfil.regiaoNome)}${ehAdm ? ", assinada como " + esc(assinaturaAdm(S.nomeAdm)) : ""}.</p>
+    <p class="sub">Vai como recado para todos de ${esc(S.perfil.regiaoNome)}${ehAdm ? ", assinada como " + esc(assinaturaAdm(autorMensagemAdm())) : ""}.</p>
     <textarea class="campo" id="msg-texto" rows="4" maxlength="1000" placeholder="Escreva o recado…">${esc((ehAdm ? S.regiao.mensagemAdm : S.regiao.mensagem) || "")}</textarea>
     <button class="btn" id="msg-publicar">Publicar mensagem</button>
     <button class="btn branco" onclick="fecharModal()">Cancelar</button>`);
@@ -1954,12 +1959,12 @@ function escreverMensagem(espaco) {
     const agora = Date.now();
     try {
       const camposMsg = ehAdm
-        ? { mensagemAdm: m, mensagemAdmNome: S.nomeAdm || "", mensagemAdmTs: agora, versao: agora, atualizadoEm: agora }
+        ? { mensagemAdm: m, mensagemAdmNome: autorMensagemAdm(), mensagemAdmTs: agora, versao: agora, atualizadoEm: agora }
         : { mensagem: m, mensagemTs: agora, versao: agora, atualizadoEm: agora };
       if (!ehAdm && S.regiao && S.regiao.liderUid === S.user.uid) camposMsg.liderFoto = S.perfil.fotoPerfil || "";
       await dbUpdate(`regioes/${S.perfil.regiaoId}`, camposMsg);
       if (ehAdm) {
-        S.regiao.mensagemAdm = m; S.regiao.mensagemAdmNome = S.nomeAdm || ""; S.regiao.mensagemAdmTs = agora;
+        S.regiao.mensagemAdm = m; S.regiao.mensagemAdmNome = autorMensagemAdm(); S.regiao.mensagemAdmTs = agora;
         LS.set("msgAdmVistaTs", agora);
       } else {
         if (camposMsg.liderFoto !== undefined) S.regiao.liderFoto = camposMsg.liderFoto;
