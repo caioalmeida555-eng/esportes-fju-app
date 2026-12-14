@@ -8,8 +8,8 @@ const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
 const MAX_BANNERS = 10;
-const VERSAO_SITE = "site-2.0";
-const VERSAO_APP_ATUAL = "2.0"; // versão do app anunciada no botão de baixar
+const VERSAO_SITE = "site-2.1";
+const VERSAO_APP_ATUAL = "2.1"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
 const DONO_HASH = "57845615db4d21e928a66b65333a704d8eb1999bfbcfed188fa6f70dc332c6ed";
@@ -677,13 +677,12 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 2.0:</p>
+    <p class="sub">Novidades da versão 2.1:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li><strong>Banner empilhado</strong>: agora são até 10 banners em pilha de cartas, trocando a cada 4 segundos. O carrossel de imagens troca a cada 3 segundos.</li>
-      <li><strong>Vídeo da semana</strong>: cada região pode colocar um vídeo do YouTube tocando aqui dentro, logo abaixo do carrossel.</li>
-      <li><strong>Feedback</strong>: conte o que achou do projeto na caixinha nova da tela inicial.</li>
-      <li>Na administração, <strong>sorteio do torneio</strong>: importe os PDFs das regiões, embaralhe os times e acompanhe o chaveamento até o campeão.</li>
-      <li>Baixe o <strong>aplicativo atualizado (versão 2.0)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
+      <li><strong>Torneio mais fácil</strong>: os times da sua própria região entram sozinhos ao abrir o sorteio do torneio, sem precisar apertar botão nem importar o PDF da sua região.</li>
+      <li><strong>Torneio guardado na central</strong>: o sorteio fica salvo na sua conta e aparece igual no site e no aplicativo. Se passar de 30 dias, o site lembra de excluir o torneio antigo.</li>
+      <li>Em todas as rodadas, inclusive nas antigas, dá para <strong>confirmar e corrigir o vencedor</strong> de cada jogo.</li>
+      <li>Baixe o <strong>aplicativo atualizado (versão 2.1)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -2407,14 +2406,18 @@ async function carregarAreaDono() {
   })();
 }
 
-/* ---------------- torneio: sorteio e chaveamento (v2.0, administração) ----------------
+/* ---------------- torneio: sorteio e chaveamento (v2.1, administração) ----------------
    Líder/ADM organiza os confrontos das modalidades de EQUIPE (individual
    não entra: cada um se apresenta por vez). Times vêm dos PDFs de
-   inscrições das regiões (importados aqui), dos times da própria região
-   ou digitados na mão. Embaralha, monta as rodadas, confirma/corrige o
-   vencedor de cada jogo e avança até o campeão. Ímpar: a liderança
-   escolhe folga (um avança direto) ou repescagem (um perdedor volta).
-   Tudo guardado neste navegador (localStorage), sem pesar na central. */
+   inscrições das outras regiões (importados aqui), dos times da própria
+   região (AUTOMÁTICOS ao abrir a tela, direto da central) ou digitados
+   na mão. Embaralha, monta as rodadas, confirma/corrige o vencedor de
+   cada jogo (todas as rodadas, inclusive as antigas) e avança até o
+   campeão. Ímpar: a liderança escolhe folga (um avança direto) ou
+   repescagem (um perdedor volta).
+   Guardado neste navegador (localStorage) E na central, em
+   torneios/{uid}, no formato canônico do app — site e app enxergam o
+   mesmo torneio. Sem login ou no modo demonstração, fica só local. */
 function chaveTorneio(modalidade, genero) { return modalidade + "|" + genero; }
 function embaralharLista(lista) {
   const a = lista.slice();
@@ -2462,10 +2465,346 @@ function avancarChaveTorneio(chave) {
 }
 function estadoTorneio() {
   const salvo = LS.get("torneioV2", null);
-  if (salvo && Array.isArray(salvo.times) && salvo.chaves) return salvo;
-  return { times: [], pdfs: [], chaves: {}, aba: "" };
+  if (salvo && Array.isArray(salvo.times) && salvo.chaves) {
+    if (!Array.isArray(salvo.pdfs)) salvo.pdfs = [];
+    if (typeof salvo.aba !== "string") salvo.aba = "";
+    salvo.criadoEm = Number(salvo.criadoEm) || 0;
+    salvo.atualizadoEm = Number(salvo.atualizadoEm) || 0;
+    return salvo;
+  }
+  return { times: [], pdfs: [], chaves: {}, aba: "", criadoEm: 0, atualizadoEm: 0 };
 }
-function salvarTorneio(estado) { LS.set("torneioV2", estado); }
+/* Identidade de um time no torneio: nome + região + modalidade + gênero,
+   tudo normalizado (sem acento/caixa/espaço sobrando). É o que impede
+   duplicar ao importar o PDF da própria região ou ao atualizar os times
+   automáticos da região. */
+function chaveTimeTorneio(t) {
+  return [t.nome, t.regiao || "", t.modalidade,
+    t.genero === "feminino" ? "feminino" : "masculino"]
+    .map(x => normalizarBusca(x)).join("|");
+}
+function torneioTemConteudo(estado) {
+  return !!(estado && (estado.times.length || estado.pdfs.length
+    || Object.keys(estado.chaves || {}).length));
+}
+
+/* ----- formato canônico (o do app) <-> formato do site -----
+   Canônico: {times:[{id,nome,regiao,modalidade,genero,jogadores:[]}],
+     importacoes:[{regiao,arquivo,times,ts}],
+     chaves:{"Modalidade|genero":{modo,partidas:[{rodada,a,b,vencedor,
+       folga,repescagem}],campeao}},criadoEm,atualizadoEm}
+   Site: rodadas[] aninhadas, pdfs[], vencedor/campeao/b = null.
+   Na conversão, "" vira null e vice-versa; "rodada" no canônico é
+   1-based (1ª rodada = 1) e a leitura aceita 0 ou 1-based, agrupando
+   pelos valores em ordem. jogadores vai como veio (o site não preenche:
+   lista vazia nos times criados aqui, preservada nos vindos do app). */
+function siteParaCanonicoTorneio(estado) {
+  const chaves = {};
+  for (const [chave, c] of Object.entries(estado.chaves || {})) {
+    const partidas = [];
+    (c.rodadas || []).forEach((rodada, r) => {
+      for (const j of rodada) partidas.push({
+        rodada: r + 1, a: j.a || "", b: j.b || "",
+        vencedor: j.vencedor || "", folga: !!j.folga,
+        repescagem: !!j.repescagem,
+      });
+    });
+    chaves[chave] = {
+      modo: c.modo === "repescagem" ? "repescagem" : "folga",
+      partidas, campeao: c.campeao || "",
+    };
+  }
+  return {
+    times: (estado.times || []).map(t => ({
+      id: t.id, nome: t.nome, regiao: t.regiao || "",
+      modalidade: t.modalidade,
+      genero: t.genero === "feminino" ? "feminino" : "masculino",
+      jogadores: Array.isArray(t.jogadores) ? t.jogadores : [],
+    })),
+    importacoes: (estado.pdfs || []).map(pdf => ({
+      regiao: pdf.regiao || "", arquivo: pdf.nomeArquivo || "",
+      times: Array.isArray(pdf.timesLista) ? pdf.timesLista
+        : (Number(pdf.qtd) || 0),
+      ts: Number(pdf.quando) || 0,
+    })),
+    chaves,
+    criadoEm: Number(estado.criadoEm) || 0,
+    atualizadoEm: Number(estado.atualizadoEm) || 0,
+  };
+}
+function canonicoParaSiteTorneio(canonico, abaAtual) {
+  const regiaoPropria = normalizarBusca((S.perfil && S.perfil.regiaoNome) || "");
+  const times = [], idsVistos = new Set();
+  for (const t of (Array.isArray(canonico.times) ? canonico.times : [])) {
+    if (!t || !t.nome || !t.modalidade) continue;
+    const id = String(t.id || ("t" + Date.now().toString(36) + gerarCodigo(6)));
+    if (idsVistos.has(id)) continue;
+    idsVistos.add(id);
+    times.push({
+      id, nome: String(t.nome), regiao: String(t.regiao || ""),
+      modalidade: String(t.modalidade),
+      genero: t.genero === "feminino" ? "feminino" : "masculino",
+      jogadores: Array.isArray(t.jogadores) ? t.jogadores : [],
+      /* origem não existe no canônico: time da própria região conta como
+         automático (pode ser podado se sumir da central e não estiver
+         em chaveamento); os demais, como importados. */
+      origem: regiaoPropria && normalizarBusca(t.regiao || "") === regiaoPropria
+        ? "regiao" : "pdf",
+    });
+  }
+  const pdfs = (Array.isArray(canonico.importacoes) ? canonico.importacoes : [])
+    .map(imp => ({
+      nomeArquivo: String((imp && imp.arquivo) || ""),
+      regiao: String((imp && imp.regiao) || ""),
+      qtd: Array.isArray(imp && imp.times) ? imp.times.length
+        : (Number(imp && imp.times) || 0),
+      ...(Array.isArray(imp && imp.times) ? { timesLista: imp.times } : {}),
+      quando: Number(imp && imp.ts) || 0,
+    }));
+  const chaves = {};
+  for (const [chave, c] of Object.entries(canonico.chaves || {})) {
+    const porRodada = new Map();
+    for (const partida of (c && Array.isArray(c.partidas) ? c.partidas : [])) {
+      const rodada = Number(partida.rodada) || 0;
+      if (!porRodada.has(rodada)) porRodada.set(rodada, []);
+      porRodada.get(rodada).push({
+        a: partida.a || null, b: partida.b || null,
+        vencedor: partida.vencedor || null,
+        folga: !!partida.folga, repescagem: !!partida.repescagem,
+      });
+    }
+    chaves[chave] = {
+      modo: c && c.modo === "repescagem" ? "repescagem" : "folga",
+      rodadas: [...porRodada.keys()].sort((x, y) => x - y)
+        .map(rodada => porRodada.get(rodada)),
+      campeao: (c && c.campeao) || null,
+    };
+  }
+  return {
+    times, pdfs, chaves, aba: abaAtual || "",
+    criadoEm: Number(canonico.criadoEm) || 0,
+    atualizadoEm: Number(canonico.atualizadoEm) || 0,
+  };
+}
+
+/* ----- torneio na central: torneios/{uid} -----
+   {uid, regiaoId, regiaoNome, estado (string JSON canônica),
+    criadoEm, atualizadoEm}. Sem login/demonstração: só local. */
+let torneioCentralErroEm = 0;
+function registrarErroTorneioCentral(e) {
+  const agora = Date.now();
+  if (agora - torneioCentralErroEm < 5 * 60e3) return;   // sem spam
+  torneioCentralErroEm = agora;
+  registrarErro("torneio", "central do torneio: "
+    + ((e && e.code) || "") + " " + ((e && e.message) || e));
+}
+function assinaturaTorneio(estado) {
+  const canonico = siteParaCanonicoTorneio(estado);
+  canonico.atualizadoEm = 0;   // só o conteúdo, sem o relógio
+  return JSON.stringify(canonico);
+}
+function marcarAssinaturaTorneio(estado) {
+  if (S.user) LS.set("torneioAssinaturaCentral",
+    { uid: S.user.uid, assinatura: assinaturaTorneio(estado) });
+}
+function assinaturaConfereTorneio(estado) {
+  const guardada = LS.get("torneioAssinaturaCentral", null);
+  return !!(S.user && guardada && guardada.uid === S.user.uid
+    && guardada.assinatura === assinaturaTorneio(estado));
+}
+async function enviarTorneioCentral(estado, forcar) {
+  if (!S.user || DEMO) return false;
+  if (!forcar && assinaturaConfereTorneio(estado)) return true;
+  const canonico = siteParaCanonicoTorneio(estado);
+  try {
+    await dbSet(`torneios/${S.user.uid}`, {
+      uid: S.user.uid,
+      regiaoId: (S.perfil && S.perfil.regiaoId) || "",
+      regiaoNome: (S.perfil && S.perfil.regiaoNome) || "",
+      estado: JSON.stringify(canonico),
+      criadoEm: canonico.criadoEm, atualizadoEm: canonico.atualizadoEm,
+    });
+    marcarAssinaturaTorneio(estado);
+    return true;
+  } catch (e) { registrarErroTorneioCentral(e); return false; }
+}
+/* Salva neste navegador e, logado, na central (assíncrono, erro
+   silencioso). criadoEm nasce na primeira gravação e é preservado.
+   Se só mudou a aba (não entra no canônico), não gasta escrita na
+   central nem mexe no atualizadoEm. */
+function salvarTorneio(estado) {
+  if (!estado.criadoEm) estado.criadoEm = Date.now();
+  const excluidoEm = LS.get("torneioExcluidoEm", 0);
+  if (excluidoEm && estado.criadoEm > excluidoEm) LS.del("torneioExcluidoEm");
+  if (assinaturaConfereTorneio(estado)) { LS.set("torneioV2", estado); return Promise.resolve(false); }
+  estado.atualizadoEm = Date.now();
+  LS.set("torneioV2", estado);
+  return enviarTorneioCentral(estado);
+}
+/* Excluir/limpar apaga deste navegador E da central. A marca de exclusão
+   impede o documento antigo de "ressuscitar" se a exclusão na central
+   falhar (sem internet) e a tela abrir de novo. */
+async function excluirTorneio() {
+  LS.del("torneioV2");
+  LS.del("torneioAssinaturaCentral");
+  LS.set("torneioExcluidoEm", Date.now());
+  torneioRegiaoAutoChave = "";   // próxima abertura busca a região de novo
+  torneioRegiaoAutoStatus = "";
+  if (S.user && !DEMO) {
+    try { await dbDelete(`torneios/${S.user.uid}`); }
+    catch (e) { registrarErroTorneioCentral(e); }
+  }
+}
+
+/* ----- times da própria região: upsert + poda -----
+   Entra quem é de equipe na central; quem já está (mesma chave
+   normalizada, venha de PDF/manual/app) é atualizado sem duplicar e
+   passa a contar como da região. Próprio que sumiu da central sai,
+   EXCETO se estiver referenciado em algum chaveamento. */
+function sincronizarTimesRegiaoTorneio(estado, docs) {
+  const regiaoNome = (S.perfil && S.perfil.regiaoNome) || "";
+  const novos = (docs || [])
+    .filter(t => t.nomeTime && !ehInscricaoIndividual(t)
+      && !ehModalidadeIndividual(t.modalidade))
+    .map(t => ({ nome: t.nomeTime, regiao: regiaoNome,
+      modalidade: t.modalidade, genero: generoDe(t) }));
+  const chavesNovos = new Set(novos.map(chaveTimeTorneio));
+  let adicionados = 0, mudou = false;
+  for (const novo of novos) {
+    const existente = estado.times.find(t =>
+      chaveTimeTorneio(t) === chaveTimeTorneio(novo));
+    if (existente) {
+      if (existente.origem !== "regiao") { existente.origem = "regiao"; mudou = true; }
+      if (existente.nome !== novo.nome) { existente.nome = novo.nome; mudou = true; }
+      if (existente.regiao !== novo.regiao) { existente.regiao = novo.regiao; mudou = true; }
+      if (existente.modalidade !== novo.modalidade) { existente.modalidade = novo.modalidade; mudou = true; }
+      continue;
+    }
+    estado.times.push({ id: "t" + Date.now().toString(36) + gerarCodigo(6),
+      nome: novo.nome, regiao: novo.regiao, modalidade: novo.modalidade,
+      genero: novo.genero, jogadores: [], origem: "regiao" });
+    adicionados++; mudou = true;
+  }
+  const referenciados = new Set();
+  for (const c of Object.values(estado.chaves || {})) {
+    if (c.campeao) referenciados.add(c.campeao);
+    for (const rodada of (c.rodadas || []))
+      for (const j of rodada) {
+        if (j.a) referenciados.add(j.a);
+        if (j.b) referenciados.add(j.b);
+        if (j.vencedor) referenciados.add(j.vencedor);
+      }
+  }
+  const antes = estado.times.length;
+  estado.times = estado.times.filter(t =>
+    !(t.origem === "regiao"
+      && normalizarBusca(t.regiao) === normalizarBusca(regiaoNome)
+      && !chavesNovos.has(chaveTimeTorneio(t))
+      && !referenciados.has(t.id)));
+  const removidos = antes - estado.times.length;
+  if (removidos) mudou = true;
+  if (adicionados && !estado.aba && estado.times.length) {
+    const primeiro = estado.times[estado.times.length - adicionados];
+    if (primeiro) estado.aba = chaveTorneio(primeiro.modalidade, primeiro.genero);
+  }
+  return { adicionados, removidos, total: novos.length, mudou };
+}
+
+/* ----- abertura da tela: central + região automática -----
+   Central: lê torneios/{uid} e adota se o atualizadoEm de lá for maior
+   (o app pode ter mexido); se o daqui for maior, empurra para lá.
+   Região: busca os times da própria região 1x por sessão (flag por
+   conta+região), sem loop de redesenho — redesenhos internos chamam
+   telaTorneio({interno:true}) e não disparam isto de novo. */
+let torneioSincronizando = false;
+let torneioRegiaoAutoChave = "";
+let torneioRegiaoAutoStatus = "";   // "" | "buscando" | "ok" | "erro"
+async function sincronizarTorneioAoAbrir() {
+  if (torneioSincronizando) return;
+  torneioSincronizando = true;
+  let mudou = false;
+  try {
+    if (S.user && !DEMO) {
+      try {
+        const doc = await dbGet(`torneios/${S.user.uid}`);
+        const local = estadoTorneio();
+        const excluidoEm = LS.get("torneioExcluidoEm", 0);
+        if (doc && doc.estado) {
+          const docAtualizado = Number(doc.atualizadoEm) || 0;
+          if (excluidoEm && docAtualizado <= excluidoEm) {
+            dbDelete(`torneios/${S.user.uid}`).catch(registrarErroTorneioCentral);
+          } else {
+            let canonico = null;
+            try {
+              canonico = typeof doc.estado === "string"
+                ? JSON.parse(doc.estado) : doc.estado;
+            } catch (e) { canonico = null; }
+            if (canonico && Array.isArray(canonico.times)) {
+              const canonAtualizado = Number(canonico.atualizadoEm) || docAtualizado;
+              const agoraLocal = estadoTorneio();   // relê: pode ter editado esperando
+              if (canonAtualizado > (agoraLocal.atualizadoEm || 0)) {
+                const adotado = canonicoParaSiteTorneio(canonico, agoraLocal.aba);
+                const criados = [adotado.criadoEm, agoraLocal.criadoEm,
+                  Number(doc.criadoEm) || 0].filter(Boolean);
+                adotado.criadoEm = criados.length ? Math.min(...criados) : 0;
+                LS.set("torneioV2", adotado);
+                marcarAssinaturaTorneio(adotado);
+                mudou = true;
+              } else if ((agoraLocal.atualizadoEm || 0) > canonAtualizado
+                  && torneioTemConteudo(agoraLocal)) {
+                const criados = [agoraLocal.criadoEm,
+                  Number(doc.criadoEm) || 0].filter(Boolean);
+                if (criados.length) agoraLocal.criadoEm = Math.min(...criados);
+                LS.set("torneioV2", agoraLocal);
+                await enviarTorneioCentral(agoraLocal, true);
+              }
+            }
+          }
+        } else if (torneioTemConteudo(local)) {
+          await enviarTorneioCentral(local, true);   // primeira subida
+        }
+      } catch (e) { registrarErroTorneioCentral(e); }
+    }
+    if (S.perfil && S.perfil.regiaoId) {
+      const chaveSessao = (S.user ? S.user.uid : "") + "|" + S.perfil.regiaoId;
+      if (torneioRegiaoAutoChave !== chaveSessao) {
+        torneioRegiaoAutoChave = chaveSessao;
+        torneioRegiaoAutoStatus = "buscando";
+        try {
+          const docs = await dbList(`regioes/${S.perfil.regiaoId}/times`);
+          const estado = estadoTorneio();
+          const res = sincronizarTimesRegiaoTorneio(estado, docs);
+          torneioRegiaoAutoStatus = "ok";
+          if (res.mudou) { salvarTorneio(estado); mudou = true; }
+        } catch (e) {
+          torneioRegiaoAutoChave = "";   // tenta de novo na próxima abertura
+          torneioRegiaoAutoStatus = "erro";
+          registrarErro("torneio", "times da região (automático): "
+            + ((e && e.code) || "") + " " + ((e && e.message) || e));
+          const aviso = $("#tor-regiao-auto");
+          if (aviso && S.telaAtual === "torneio")
+            aviso.textContent = "Sua região (automática): não consegui buscar "
+              + "os times agora. Confira a internet e toque em "
+              + "“Atualizar times da minha região”.";
+        }
+      }
+    }
+  } finally {
+    torneioSincronizando = false;
+  }
+  if (mudou && S.telaAtual === "torneio") {
+    const y = window.scrollY;
+    const campos = ["tor-pdf-regiao", "tor-manual-nome", "tor-manual-regiao"]
+      .map(id => { const el = document.getElementById(id);
+        return [id, el ? el.value : ""]; });
+    telaTorneio({ interno: true });
+    for (const [id, valor] of campos) {
+      const el = document.getElementById(id);
+      if (el && valor) el.value = valor;
+    }
+    window.scrollTo(0, y);
+  }
+}
 function modalidadesEquipe() {
   return window.MODALIDADES.filter(m => !ehModalidadeIndividual(m.nome));
 }
@@ -2490,6 +2829,7 @@ function normalizarTimesEstruturados(brutos, regiaoPadrao) {
     regiao: String((t && (t.regiao || t.regiaoNome || t.cidade)) || regiaoPadrao || "").trim(),
     modalidade: String((t && t.modalidade) || "").trim(),
     genero: t && t.genero === "feminino" ? "feminino" : "masculino",
+    jogadores: t && Array.isArray(t.jogadores) ? t.jogadores : [],
   })).filter(t => t.nome && t.modalidade && !ehModalidadeIndividual(t.modalidade));
 }
 function extrairEstruturadoTorneio(texto) {
@@ -2670,9 +3010,24 @@ function analisarTextoPdfInscricoes(linhas) {
   return { regiao, times };
 }
 
-function telaTorneio() {
+function telaTorneio(opcoes) {
   S.telaAtual = "torneio"; mostrarTopo(true);
   const estado = estadoTorneio();
+  const regiaoNome = (S.perfil && S.perfil.regiaoNome) || "";
+  const diasTorneio = estado.criadoEm
+    ? Math.floor((Date.now() - estado.criadoEm) / 86400e3) : 0;
+  const avisoVelhoHtml = diasTorneio > 30 ? `
+    <div class="cartao" style="border:2px solid #f5b921">
+      <h2>⚠️ Torneio antigo (${diasTorneio} dias)</h2>
+      <p class="sub">Este torneio foi criado há mais de 30 dias e continua
+        guardado na central. Quando ele terminar, exclua para não acumular
+        torneio velho na sua conta.</p>
+      <button class="btn perigo" id="tor-excluir-velho">Excluir este torneio</button>
+    </div>` : "";
+  const regiaoAutoHtml = regiaoNome ? `
+      <p class="ajuda" id="tor-regiao-auto">${torneioRegiaoAutoStatus === "erro"
+        ? "Sua região (automática): não consegui buscar os times agora. Confira a internet e toque em “Atualizar times da minha região”."
+        : `Sua região (automática) ✓ — os times de ${esc(regiaoNome)} entram sozinhos ao abrir o torneio, sem importar PDF.`}</p>` : "";
   const combos = [];
   for (const mod of modalidadesEquipe()) {
     for (const genero of ["masculino", "feminino"]) {
@@ -2754,7 +3109,11 @@ function telaTorneio() {
         <span>${esc(porId(chave.campeao).regiao)} • ${esc(aba.modalidade)} ${esc(rotuloGenero(aba.genero))}</span>
       </div>` : "";
     chaveHtml = `<h2 class="secao-titulo">Chaveamento</h2>
-      <p class="secao-sub">Ganhadores avançam até o campeão. Toque no time que ganhou e confirme.</p>
+      <p class="secao-sub">Ganhadores avançam até o campeão. Em <strong>todas as
+        rodadas, inclusive nas antigas</strong>: toque no time que ganhou e
+        confirme o vencedor. Marcou errado? Toque em
+        <strong>“Corrigir vencedor”</strong> naquele jogo (ou toque no outro
+        time) — as rodadas seguintes são refeitas a partir dali.</p>
       ${rodadasHtml}${campeaoHtml}
       <div class="linha-botoes">
         <button class="btn pequeno claro" id="tor-reembaralhar">↻ Embaralhar de novo</button>
@@ -2764,11 +3123,13 @@ function telaTorneio() {
 
   tela.innerHTML = `
     ${faixa("Sorteio do torneio", "Líder e ADM organizam os confrontos", "TORNEIO")}
+    ${avisoVelhoHtml}
     ${pdfsHtml}
     <div class="cartao">
       <h2>Importar times</h2>
       <p class="sub">Coloque os PDFs de inscrições das outras regiões: o site lê os times
         de cada modalidade de equipe. Modalidades individuais não entram no sorteio.</p>
+      ${regiaoAutoHtml}
       <label class="rotulo" for="tor-pdf-regiao">Região do PDF (se não vier no arquivo)</label>
       <input class="campo" id="tor-pdf-regiao" placeholder="Ex.: Alhandra" maxlength="80">
       <div class="torneio-grade">
@@ -2781,7 +3142,7 @@ function telaTorneio() {
           </select></div>
       </div>
       <button class="btn" id="tor-importar-pdf">+ Importar PDF de outra região</button>
-      <button class="btn claro" id="tor-times-regiao">Usar os times da minha região (${esc(S.perfil.regiaoNome)})</button>
+      ${regiaoNome ? `<button class="btn claro" id="tor-times-regiao">Atualizar times da minha região (${esc(regiaoNome)})</button>` : ""}
       <p class="ajuda" id="tor-importar-retorno"></p>
     </div>
     ${abasHtml}
@@ -2808,8 +3169,8 @@ function telaTorneio() {
       ${timesAba.length < 2 ? `<p class="ajuda">Precisa de pelo menos 2 times para embaralhar.</p>` : ""}
     </div>
     ${chaveHtml}` : `
-    <div class="cartao"><p class="sub">Nenhum time importado ainda. Importe um PDF, use os times
-      da sua região ou adicione um time na mão aqui embaixo.</p></div>`}
+    <div class="cartao"><p class="sub">Nenhum time ainda. Os times da sua região entram
+      sozinhos; importe um PDF de outra região ou adicione um time na mão aqui embaixo.</p></div>`}
     <div class="cartao">
       <h2>Adicionar time na mão</h2>
       <label class="rotulo" for="tor-manual-nome">Nome do time</label>
@@ -2829,13 +3190,15 @@ function telaTorneio() {
     </div>
     <div class="aviso-torneo">Modalidades individuais não precisam de sorteio:
       cada um se apresenta por vez.</div>
-    ${estado.times.length ? `<button class="btn perigo" id="tor-limpar">Limpar todo o torneio</button>` : ""}
+    ${(estado.times.length || estado.pdfs.length
+      || Object.keys(estado.chaves).length || estado.criadoEm)
+      ? `<button class="btn perigo" id="tor-limpar">Limpar todo o torneio</button>` : ""}
     <button class="btn branco" id="tor-voltar">Voltar à administração</button>`;
 
   const redesenhar = () => {
     salvarTorneio(estado);
     const y = window.scrollY;
-    telaTorneio();
+    telaTorneio({ interno: true });
     window.scrollTo(0, y);
   };
   const adicionarTimes = (novos, origem) => {
@@ -2843,13 +3206,12 @@ function telaTorneio() {
     for (const t of novos) {
       if (!t.nome || !t.modalidade || ehModalidadeIndividual(t.modalidade)) continue;
       const existe = estado.times.some(x =>
-        normalizarBusca(x.nome) === normalizarBusca(t.nome)
-        && normalizarBusca(x.regiao) === normalizarBusca(t.regiao || "")
-        && x.modalidade === t.modalidade && x.genero === t.genero);
+        chaveTimeTorneio(x) === chaveTimeTorneio(t));
       if (existe) continue;
       estado.times.push({ id: "t" + Date.now().toString(36) + gerarCodigo(6),
         nome: t.nome, regiao: t.regiao || "", modalidade: t.modalidade,
-        genero: t.genero === "feminino" ? "feminino" : "masculino", origem });
+        genero: t.genero === "feminino" ? "feminino" : "masculino",
+        jogadores: Array.isArray(t.jogadores) ? t.jogadores : [], origem });
       adicionados++;
     }
     if (adicionados && !estado.aba && estado.times.length) {
@@ -2986,7 +3348,7 @@ function telaTorneio() {
       }
       salvarTorneio(estado);
       const y = window.scrollY;
-      telaTorneio();
+      telaTorneio({ interno: true });
       window.scrollTo(0, y);
       const novoRetorno = $("#tor-importar-retorno");
       if (novoRetorno) novoRetorno.textContent = resumos.join(" ");
@@ -2994,30 +3356,28 @@ function telaTorneio() {
     };
     input.click();
   };
-  $("#tor-times-regiao").onclick = async ev => {
+  const btnTimesRegiao = $("#tor-times-regiao");
+  if (btnTimesRegiao && S.perfil && S.perfil.regiaoId) btnTimesRegiao.onclick = async ev => {
     ev.target.disabled = true; ev.target.textContent = "Buscando na central…";
     try {
       const docs = await dbList(`regioes/${S.perfil.regiaoId}/times`);
-      const novos = docs
-        .filter(t => t.nomeTime && !ehInscricaoIndividual(t)
-          && !ehModalidadeIndividual(t.modalidade))
-        .map(t => ({ nome: t.nomeTime, regiao: S.perfil.regiaoNome,
-          modalidade: t.modalidade, genero: generoDe(t) }));
-      const adicionados = adicionarTimes(novos, "regiao");
+      const res = sincronizarTimesRegiaoTorneio(estado, docs);
+      torneioRegiaoAutoChave = (S.user ? S.user.uid : "") + "|" + S.perfil.regiaoId;
+      torneioRegiaoAutoStatus = "ok";
       redesenhar();
-      toast(novos.length
-        ? `${adicionados} ${adicionados === 1 ? "time novo" : "times novos"} da sua região no torneio.`
+      toast(res.total
+        ? `Sua região atualizada: ${res.adicionados} ${res.adicionados === 1 ? "time novo" : "times novos"}${res.removidos ? `, ${res.removidos} removido${res.removidos === 1 ? "" : "s"}` : ""}.`
         : "Nenhum time de equipe inscrito na sua região ainda.");
     } catch (e) {
       registrarErro("torneio", "times da região: " + (e.code || "") + " " + (e.message || e));
       ev.target.disabled = false;
-      ev.target.textContent = `Usar os times da minha região (${S.perfil.regiaoNome})`;
+      ev.target.textContent = `Atualizar times da minha região (${regiaoNome})`;
       toast("Não consegui buscar. Confira a internet e o seu acesso.");
     }
   };
   $("#tor-manual-add").onclick = () => {
     const nome = $("#tor-manual-nome").value.trim();
-    const regiao = $("#tor-manual-regiao").value.trim() || S.perfil.regiaoNome;
+    const regiao = $("#tor-manual-regiao").value.trim() || regiaoNome;
     if (nome.length < 2) { toast("Escreva o nome do time."); return; }
     const modalidade = $("#tor-manual-modalidade").value;
     const genero = $("#tor-manual-genero").value;
@@ -3026,13 +3386,24 @@ function telaTorneio() {
     redesenhar();
     toast(adicionados ? "Time adicionado!" : "Esse time já está no torneio.");
   };
-  const btnLimpar = $("#tor-limpar");
-  if (btnLimpar) btnLimpar.onclick = () =>
-    confirmar("Limpar todo o torneio?",
-      "Times, PDFs importados e chaveamentos guardados neste navegador são apagados.", () => {
-        LS.del("torneioV2");
-        telaTorneio();
+  const pedirExclusaoTorneio = () =>
+    confirmar("Excluir todo o torneio?",
+      "Times, PDFs importados e chaveamentos são apagados deste navegador "
+      + "e da central (some também do aplicativo). Ao abrir o torneio de "
+      + "novo, os times da sua própria região voltam automaticamente.",
+      async () => {
+        await excluirTorneio();
+        telaTorneio({ interno: true });
+        toast("Torneio excluído.");
       });
+  const btnLimpar = $("#tor-limpar");
+  if (btnLimpar) btnLimpar.onclick = pedirExclusaoTorneio;
+  const btnExcluirVelho = $("#tor-excluir-velho");
+  if (btnExcluirVelho) btnExcluirVelho.onclick = pedirExclusaoTorneio;
+
+  /* Abertura de verdade (não redesenho interno): lê o torneio da central
+     e traz os times da própria região automaticamente, 1x por sessão. */
+  if (!opcoes || !opcoes.interno) sincronizarTorneioAoAbrir();
 }
 
 /* ---------------- perfil, créditos, topo ---------------- */
