@@ -1,0 +1,352 @@
+rules_version = '2';
+
+// Esportes FJU — regras de segurança do Firestore (central na conta do mestre Caio)
+// Modelo completo em CENTRAL.md. Resumo:
+// - Usuário logado lê banner/mensagem/carrossel/times públicos DA SUA região.
+// - Inscrição completa (com WhatsApp) só líder/ADM/dono leem. Nunca usuário comum.
+// - Só líder/ADM/dono publica banner e carrossel. Mensagem do líder
+//   (mensagem/mensagemTs/liderFoto/liderNome) só líder/dono mexem — ADM
+//   não altera nem remove a do líder; o ADM tem a mensagem própria
+//   assinada (mensagemAdm/mensagemAdmNome/mensagemAdmTs), fixa logo
+//   abaixo da do líder, que líder/dono também podem remover.
+// - Só o líder (e o dono) cria/apaga ADM; a lista de ADMs (com senhas) só eles leem.
+// - ADM entra com nome+senha: o app cria uma "sessão ADM" que a regra confere
+//   contra o cadastro do ADM sem expor a lista. Apagar o ADM corta a sessão na hora.
+// - Líder entra com código de convite de uso único (hash conferido aqui).
+// - Dono = conta Google do mestre Caio, registrada em config/dono pelo console.
+// - Erros do app (coleção "erros"): quem está logado envia o próprio erro
+//   e quem NÃO está logado envia como uid "anonimo" (falha de login também
+//   chega); mensagem já limpa no app, sem senha/código/WhatsApp; só o dono
+//   lê/apaga. Botão "Enviar falhas para a central de desenvolvimento" na tela de erros.
+// - Carrossel com no máximo 15 imagens (banner + car0..car14).
+// - Assinaturas de notificação do site (assinaturasPush): cada um guarda a
+//   sua, ligada à região; ninguém lê a dos outros.
+// - Tokens de notificação do app (tokensApp, FCM): idem — cada aparelho
+//   guarda o próprio token ligado à conta e à região.
+// Nenhuma regra aberta. Sem Cloud Functions (indisponível no Spark): tudo aqui
+// é regra + documentos, como explicado em CENTRAL.md.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- ajudantes ----------
+    function logado() {
+      return request.auth != null;
+    }
+    function uid() {
+      return request.auth.uid;
+    }
+    function ehDono() {
+      return logado()
+        && exists(/databases/$(database)/documents/config/dono)
+        && get(/databases/$(database)/documents/config/dono).data.uid == uid();
+    }
+    function minhaRegiao(regiaoId) {
+      return logado()
+        && exists(/databases/$(database)/documents/usuarios/$(uid()))
+        && get(/databases/$(database)/documents/usuarios/$(uid())).data.regiaoId == regiaoId;
+    }
+    function dadosRegiao(regiaoId) {
+      return get(/databases/$(database)/documents/regioes/$(regiaoId)).data;
+    }
+    function ehLider(regiaoId) {
+      return logado()
+        && exists(/databases/$(database)/documents/regioes/$(regiaoId))
+        && dadosRegiao(regiaoId).get('liderUid', '') == uid()
+        && uid() != '';
+    }
+    // ADM válido = sessão criada com nome+senha que ainda confere com o cadastro
+    // ativo do ADM. Se o líder apagar o ADM (ativo=false ou senha trocada),
+    // a sessão deixa de conferir e o acesso cai na hora.
+    function sessaoAdm(regiaoId) {
+      return get(/databases/$(database)/documents/regioes/$(regiaoId)/sessoesAdm/$(uid())).data;
+    }
+    function admDoCadastro(regiaoId, nomeChave) {
+      return get(/databases/$(database)/documents/regioes/$(regiaoId)/adms/$(nomeChave)).data;
+    }
+    function ehAdm(regiaoId) {
+      return logado()
+        && exists(/databases/$(database)/documents/regioes/$(regiaoId)/sessoesAdm/$(uid()))
+        && exists(/databases/$(database)/documents/regioes/$(regiaoId)/adms/$(sessaoAdm(regiaoId).nomeChave))
+        && admDoCadastro(regiaoId, sessaoAdm(regiaoId).nomeChave).ativo == true
+        && admDoCadastro(regiaoId, sessaoAdm(regiaoId).nomeChave).senhaHash == sessaoAdm(regiaoId).senhaHash;
+    }
+    function podeAdministrar(regiaoId) {
+      return ehDono() || ehLider(regiaoId) || ehAdm(regiaoId);
+    }
+    function membro(regiaoId) {
+      return podeAdministrar(regiaoId) || minhaRegiao(regiaoId);
+    }
+    function textoOk(valor, maximo) {
+      return valor is string && valor.size() <= maximo;
+    }
+    // Campos do líder exatamente como já estão guardados (ausente vale
+    // o padrão): é o que se exige de quem administra como ADM — ele
+    // publica banner, carrossel, vagas, link do WhatsApp e a mensagem
+    // própria do ADM, mas não altera nem remove a mensagem do líder
+    // nem o nome/foto dele. request.resource é o documento resultante
+    // da atualização, então atualização parcial (só os campos mexidos)
+    // passa normalmente.
+    function camposDoLiderInalterados(novo, atual) {
+      return novo.get('mensagem', '') == atual.get('mensagem', '')
+        && novo.get('mensagemTs', 0) == atual.get('mensagemTs', 0)
+        && novo.get('liderFoto', '') == atual.get('liderFoto', '')
+        && novo.get('liderNome', '') == atual.get('liderNome', '');
+    }
+
+    // ---------- configuração geral ----------
+    // Lista de regiões (só nomes): leitura pública para a tela de entrada
+    // funcionar antes do login. Escrita só do dono.
+    match /config/app {
+      allow read: if true;
+      allow write: if ehDono();
+    }
+    // Quem é o dono (uid da conta Google do Caio). Criado/alterado só pelo
+    // console do Firebase — nenhum app escreve aqui.
+    match /config/dono {
+      allow read: if logado();
+      allow write: if false;
+    }
+    // Versão mais nova do app (aviso de atualização): quem está logado lê
+    // {versao, link}; só o dono escreve (ao publicar uma versão nova).
+    match /config/versaoApp {
+      allow read: if logado();
+      allow write: if ehDono();
+    }
+
+    // ---------- perfil do usuário ----------
+    // fotoPerfil: foto quadrada pequena em base64 (galeria, comprimida no
+    // aparelho/navegador). A foto do líder também vai em regioes.liderFoto
+    // para aparecer no cartão da mensagem para toda a região.
+    match /usuarios/{usuarioId} {
+      allow read: if logado() && (uid() == usuarioId || ehDono());
+      allow create: if logado() && uid() == usuarioId
+        && textoOk(request.resource.data.nomeCompleto, 120)
+        && textoOk(request.resource.data.regiaoId, 80)
+        && textoOk(request.resource.data.get('fotoPerfil', ''), 90000);
+      allow update: if logado() && uid() == usuarioId
+        && textoOk(request.resource.data.nomeCompleto, 120)
+        && textoOk(request.resource.data.regiaoId, 80)
+        && textoOk(request.resource.data.get('fotoPerfil', ''), 90000);
+      allow delete: if ehDono();
+    }
+
+    // ---------- região ----------
+    match /regioes/{regiaoId} {
+      // Banner, mensagem, igrejas e vagas: só quem é da região (ou administra).
+      allow read: if membro(regiaoId);
+      // Região nova só o dono cria.
+      allow create: if ehDono();
+      allow delete: if ehDono();
+      // Publicar/ajustar: líder, ADM ou dono — sem trocar o líder por aqui
+      // (troca de líder é só do dono, ou pelo código de convite abaixo).
+      // Quem administra só como ADM (não é líder nem dono) não mexe nos
+      // campos do líder (mensagem, mensagemTs, liderFoto, liderNome):
+      // a mensagem do líder só ele (e o dono) altera/remove. O ADM mexe
+      // na mensagem própria assinada (mensagemAdm e companhia) e nos
+      // demais campos já permitidos (banner, carrossel, vagas,
+      // linkWhatsApp etc.), como hoje. Líder/dono podem tudo como hoje,
+      // inclusive remover a mensagem do ADM (limpar mensagemAdm).
+      allow update: if podeAdministrar(regiaoId)
+        && (request.resource.data.get('liderUid', '') == resource.data.get('liderUid', '')
+            || ehDono())
+        && (ehDono() || ehLider(regiaoId) || camposDoLiderInalterados(request.resource.data, resource.data))
+        && textoOk(request.resource.data.get('mensagem', ''), 1000)
+        && textoOk(request.resource.data.get('mensagemAdm', ''), 1000)
+        && textoOk(request.resource.data.get('mensagemAdmNome', ''), 120)
+        && request.resource.data.get('mensagemAdmTs', 0) is number
+        && textoOk(request.resource.data.get('liderFoto', ''), 90000)
+        && textoOk(request.resource.data.get('linkWhatsApp', ''), 200)
+        && textoOk(request.resource.data.get('linkVideo', ''), 300)
+        && request.resource.data.get('qtdBanners', 1) is number
+        && request.resource.data.get('qtdBanners', 1) >= 0
+        && request.resource.data.get('qtdBanners', 1) <= 10
+        && request.resource.data.get('versaoBanners', 0) is number;
+      // Virar líder com o código de convite de uso único: a região precisa
+      // estar sem líder e o hash do código digitado tem que conferir com o
+      // convite guardado. O código tem 8 caracteres (FJU-XXXXXXXX), então o
+      // hash que passa por aqui não dá para quebrar por força bruta.
+      allow update: if logado()
+        && resource.data.get('liderUid', '') == ''
+        && request.resource.data.liderUid == uid()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['liderUid', 'liderNome', 'conviteHash', 'atualizadoEm', 'versao'])
+        && exists(/databases/$(database)/documents/regioes/$(regiaoId)/privado/convite)
+        && request.resource.data.conviteHash
+             == get(/databases/$(database)/documents/regioes/$(regiaoId)/privado/convite).data.codigoHash;
+
+      // Imagens comprimidas dentro da central (sem Cloud Storage):
+      // banner e car0..car14 (carrossel máx. 15), base64 de JPEG < 350 KB.
+      match /imagens/{imagemId} {
+        allow read: if membro(regiaoId);
+        allow create, update: if podeAdministrar(regiaoId)
+          && imagemId in ['banner', 'car0', 'car1', 'car2', 'car3', 'car4',
+                          'car5', 'car6', 'car7', 'car8', 'car9', 'car10',
+                          'car11', 'car12', 'car13', 'car14',
+                          'ban0', 'ban1', 'ban2', 'ban3', 'ban4',
+                          'ban5', 'ban6', 'ban7', 'ban8', 'ban9']
+          && textoOk(request.resource.data.base64, 520000);
+        allow delete: if podeAdministrar(regiaoId);
+      }
+
+      // Convite de líder: só o dono gera/lê; o líder apaga depois de usar
+      // (o código morre). Ninguém mais lê o hash guardado.
+      match /privado/convite {
+        allow read: if ehDono();
+        allow create, update: if ehDono();
+        allow delete: if ehDono() || ehLider(regiaoId);
+      }
+
+      // Cadastro de ADMs (nome + senha, como o líder precisa ver a lista):
+      // só líder e dono leem/escrevem. ADM não cria ADM.
+      match /adms/{nomeChave} {
+        allow read: if ehDono() || ehLider(regiaoId);
+        allow create, update, delete: if ehDono() || ehLider(regiaoId);
+      }
+
+      // Sessão do ADM: o próprio ADM cria colocando nome+senha; a regra
+      // confere o hash contra o cadastro sem ele precisar ler a lista.
+      match /sessoesAdm/{sessaoUid} {
+        allow read: if logado() && (uid() == sessaoUid || ehDono() || ehLider(regiaoId));
+        allow create, update: if logado() && uid() == sessaoUid
+          && exists(/databases/$(database)/documents/regioes/$(regiaoId)/adms/$(request.resource.data.nomeChave))
+          && admDoCadastro(regiaoId, request.resource.data.nomeChave).ativo == true
+          && admDoCadastro(regiaoId, request.resource.data.nomeChave).senhaHash
+               == request.resource.data.senhaHash;
+        allow delete: if logado() && (uid() == sessaoUid || ehDono() || ehLider(regiaoId));
+      }
+
+      // Inscrição completa (capitão + jogadores, COM WhatsApp):
+      // leitura só de quem administra. Usuário comum nunca lê.
+      match /times/{codigo} {
+        allow read: if podeAdministrar(regiaoId);
+        allow create: if logado()
+          && request.resource.data.criadoPorUid == uid()
+          && request.resource.data.jogadores.size() == 0
+          && textoOk(request.resource.data.nomeTime, 80);
+        // Jogador entrando no time: só acrescenta UM jogador, sem passar
+        // das vagas, sem mexer em mais nada do documento.
+        allow update: if logado()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['jogadores', 'atualizadoEm'])
+          && request.resource.data.jogadores.size() == resource.data.jogadores.size() + 1
+          && request.resource.data.jogadores.size() + 1 <= resource.data.vagas;
+        allow update, delete: if podeAdministrar(regiaoId);
+      }
+
+      // Resumo público do time (sem WhatsApp): é o que a tela de inscrições
+      // mostra para todo mundo da região.
+      match /timesPublicos/{codigo} {
+        allow read: if membro(regiaoId);
+        allow create: if logado()
+          && request.resource.data.membros == 1
+          && textoOk(request.resource.data.nomeTime, 80);
+        allow update: if logado()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['membros', 'atualizadoEm'])
+          && request.resource.data.membros == resource.data.membros + 1
+          && request.resource.data.membros <= resource.data.vagas;
+        allow update, delete: if podeAdministrar(regiaoId);
+      }
+    }
+
+
+    // ---------- feedback das pessoas (reset semanal no app/site) ----------
+    // Pessoa logada escreve o próprio; só o dono lê/apaga (limpeza >7 dias).
+    match /feedback/{feedbackId} {
+      allow create: if logado()
+        && request.resource.data.uid == uid()
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'nome', 'regiao', 'regiaoId', 'texto', 'ts'])
+        && textoOk(request.resource.data.nome, 120)
+        && textoOk(request.resource.data.regiao, 80)
+        && textoOk(request.resource.data.regiaoId, 80)
+        && textoOk(request.resource.data.texto, 1000)
+        && request.resource.data.ts is number;
+      allow read, delete: if ehDono();
+      allow update: if false;
+    }
+
+    // ---------- erros do app (para o suporte corrigir) ----------
+    // O app envia a mensagem já limpa (sem senha, código de convite/dono,
+    // WhatsApp, e-mail ou token). Só o dono lê e apaga; ninguém edita.
+    match /erros/{erroId} {
+      // Criar: logado com o próprio uid OU sem login como "anonimo"
+      // (falha de login acontece antes de existir sessão e também precisa
+      // chegar ao suporte). Mesmos campos/tamanhos; ler/apagar só o dono.
+      allow create: if (request.resource.data.uid == "anonimo"
+          || (logado() && request.resource.data.uid == uid()))
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'nome', 'regiao', 'regiaoId', 'versao', 'tela',
+              'mensagem', 'criadoEm', 'dataHora'])
+        && textoOk(request.resource.data.nome, 120)
+        && textoOk(request.resource.data.regiao, 80)
+        && textoOk(request.resource.data.regiaoId, 80)
+        && textoOk(request.resource.data.versao, 20)
+        && textoOk(request.resource.data.tela, 40)
+        && textoOk(request.resource.data.mensagem, 500)
+        && textoOk(request.resource.data.dataHora, 40)
+        && request.resource.data.criadoEm is number;
+      allow read, delete: if ehDono();
+      allow update: if false;
+    }
+
+    // ---------- assinaturas de notificação do site (Web Push) ----------
+    // Cada aparelho guarda a própria assinatura ligada à região da pessoa.
+    // Ninguém lê a assinatura dos outros (só o dono, no console); quem envia
+    // é o remetente gratuito com a conta de serviço (que passa por fora das
+    // regras, guardada como segredo — nunca dentro do site/app).
+    match /assinaturasPush/{assinaturaId} {
+      allow create, update: if logado()
+        && request.resource.data.uid == uid()
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'regiaoId', 'regiaoNome', 'endpoint', 'chaves',
+              'plataforma', 'criadoEm', 'atualizadoEm'])
+        && textoOk(request.resource.data.regiaoId, 80)
+        && textoOk(request.resource.data.regiaoNome, 80)
+        && textoOk(request.resource.data.endpoint, 600)
+        && textoOk(request.resource.data.plataforma, 20)
+        && request.resource.data.chaves is map
+        && textoOk(request.resource.data.chaves.get('p256dh', ''), 200)
+        && textoOk(request.resource.data.chaves.get('auth', ''), 100)
+        && request.resource.data.criadoEm is number
+        && request.resource.data.atualizadoEm is number;
+      allow read, delete: if logado() && (resource.data.uid == uid() || ehDono());
+    }
+    // ---------- tokens de notificação do app (FCM) ----------
+    // Cada aparelho guarda o próprio token ligado à conta e à região, para
+    // o recado chegar com o app fechado. Ninguém lê o token dos outros (só
+    // o dono, no console); quem envia é o remetente gratuito com a conta
+    // de serviço (segredo fora do app/site).
+    match /tokensApp/{tokenId} {
+      allow create: if logado()
+        && request.resource.data.uid == uid()
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'regiaoId', 'token', 'plataforma', 'atualizadoEm'])
+        && textoOk(request.resource.data.regiaoId, 80)
+        && textoOk(request.resource.data.token, 300)
+        && request.resource.data.plataforma == 'android'
+        && request.resource.data.atualizadoEm is number;
+      allow update: if logado()
+        && resource.data.uid == uid()
+        && request.resource.data.uid == uid()
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'regiaoId', 'token', 'plataforma', 'atualizadoEm'])
+        && textoOk(request.resource.data.regiaoId, 80)
+        && textoOk(request.resource.data.token, 300)
+        && request.resource.data.plataforma == 'android'
+        && request.resource.data.atualizadoEm is number;
+      allow read, delete: if logado() && (resource.data.uid == uid() || ehDono());
+    }
+    // Estado do remetente de notificações (última conferência): só a conta
+    // de serviço do remetente e o console mexem; nenhum app lê/escreve.
+    match /config/remetentePush {
+      allow read, write: if false;
+    }
+
+    // Todo o resto: negado.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
