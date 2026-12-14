@@ -8,8 +8,8 @@ const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
 const MAX_BANNERS = 10;
-const VERSAO_SITE = "site-2.4";
-const VERSAO_APP_ATUAL = "2.4"; // versão do app anunciada no botão de baixar
+const VERSAO_SITE = "site-2.5";
+const VERSAO_APP_ATUAL = "2.5"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
 const DONO_HASH = "57845615db4d21e928a66b65333a704d8eb1999bfbcfed188fa6f70dc332c6ed";
@@ -677,10 +677,10 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 2.4:</p>
+    <p class="sub">Novidades da versão 2.5:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li><strong>Mensagem do ADM corrigida</strong>: agora o dono também publica, edita e remove no espaço do ADM (assinado com o nome dele), igual ao ADM com a mensagem dele. O líder continua podendo remover.</li>
-      <li>Baixe o <strong>aplicativo atualizado (versão 2.4)</strong> pelo botão aqui do site para ter a correção também no Android.</li>
+      <li><strong>Vídeo da semana no aplicativo corrigido</strong>: agora ele carrega primeiro pela página do nosso site, do mesmo jeito que já funcionava aqui, e só considera carregado quando o player avisa que está pronto.</li>
+      <li>Baixe o <strong>aplicativo atualizado (versão 2.5)</strong> pelo botão aqui do site para ter a correção também no Android.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
