@@ -8,8 +8,8 @@ const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
 const MAX_BANNERS = 10;
-const VERSAO_SITE = "site-2.1";
-const VERSAO_APP_ATUAL = "2.1"; // versão do app anunciada no botão de baixar
+const VERSAO_SITE = "site-2.2";
+const VERSAO_APP_ATUAL = "2.2"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
 const DONO_HASH = "57845615db4d21e928a66b65333a704d8eb1999bfbcfed188fa6f70dc332c6ed";
@@ -677,12 +677,11 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 2.1:</p>
+    <p class="sub">Novidades da versão 2.2:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li><strong>Torneio mais fácil</strong>: os times da sua própria região entram sozinhos ao abrir o sorteio do torneio, sem precisar apertar botão nem importar o PDF da sua região.</li>
-      <li><strong>Torneio guardado na central</strong>: o sorteio fica salvo na sua conta e aparece igual no site e no aplicativo. Se passar de 30 dias, o site lembra de excluir o torneio antigo.</li>
-      <li>Em todas as rodadas, inclusive nas antigas, dá para <strong>confirmar e corrigir o vencedor</strong> de cada jogo.</li>
-      <li>Baixe o <strong>aplicativo atualizado (versão 2.1)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
+      <li><strong>Vídeo da semana corrigido no aplicativo</strong>: baixe o aplicativo atualizado para o vídeo da sua região tocar direitinho também no Android.</li>
+      <li><strong>Aviso de torneio antigo persistente</strong>: se o torneio passar de 30 dias, o aviso para excluir aparece na tela inicial, na administração e na tela do torneio, toda vez que o líder/organizador abrir o site — e só some quando o torneio for excluído.</li>
+      <li>Baixe o <strong>aplicativo atualizado (versão 2.2)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -706,6 +705,120 @@ function mostrarAvisoMenor(idade, regiaoNome) {
       Ela precisa ser assinada e entregue para você poder jogar.</p>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
   return true;
+}
+
+
+/* Aviso PERSISTENTE de torneio antigo (>30 dias), v2.2: cartão na tela
+   inicial e na administração (além da tela do torneio), toda vez que o
+   líder/organizador abrir o site, até excluir. Sem botão de dispensar:
+   nada aqui grava "já vi" — o cartão só some com a exclusão do torneio.
+   Fonte local (torneioV2) quando quem está vendo é dono/líder/ADM ou já
+   está na administração/torneio; e conferência na central
+   (torneios/{uid}, 1 leitura por abertura) para achar torneio criado no
+   aplicativo ou em outro aparelho — documento na própria conta prova que
+   a pessoa é a organizadora. */
+let torneioVelhoCentral = null;      // {uid, dias, atualizadoEm}
+let torneioVelhoConferidoUid = "";   // 1 conferência na central por abertura
+function ehOrganizadorConhecido() {
+  return !!(DEMO || S.ehDono || S.papel
+    || S.telaAtual === "admin" || S.telaAtual === "torneio"
+    || (S.user && S.regiao && S.regiao.liderUid === S.user.uid));
+}
+function diasTorneioVelho() {
+  const estado = estadoTorneio();
+  const diasLocal = estado.criadoEm
+    ? Math.floor((Date.now() - estado.criadoEm) / 86400e3) : 0;
+  if (diasLocal > 30 && ehOrganizadorConhecido()) return diasLocal;
+  const c = torneioVelhoCentral;
+  if (c && S.user && c.uid === S.user.uid && c.dias > 30
+      && (!torneioTemConteudo(estado)
+        || c.atualizadoEm >= (estado.atualizadoEm || 0))) return c.dias;
+  return 0;
+}
+function avisoTorneioVelhoHtml(mostrarAbrir) {
+  const dias = diasTorneioVelho();
+  if (!dias) return "";
+  return `
+    <div class="cartao" id="aviso-torneio-velho" role="alert"
+         style="border:2px solid #f5b921">
+      <h2>⚠️ Torneio antigo (${dias} dias) — exclua para limpar</h2>
+      <p class="sub">Este torneio foi criado há mais de 30 dias e continua
+        guardado na central. <strong>Este aviso vai continuar aparecendo
+        toda vez que você abrir o site até o torneio ser excluído.</strong>
+        Quando ele terminar, exclua para não acumular torneio velho na
+        sua conta.</p>
+      <div class="linha-botoes">
+        <button class="btn pequeno perigo"
+          data-excluir-torneio-velho>Excluir este torneio</button>
+        ${mostrarAbrir ? `<button class="btn pequeno claro"
+          data-abrir-torneio-velho>Abrir o torneio</button>` : ""}
+      </div>
+    </div>`;
+}
+function ligarAvisoTorneioVelho() {
+  tela.querySelectorAll("[data-abrir-torneio-velho]").forEach(b =>
+    b.onclick = () => telaTorneio());
+  tela.querySelectorAll("[data-excluir-torneio-velho]").forEach(b =>
+    b.onclick = () => confirmar("Excluir todo o torneio?",
+      "Times, PDFs importados e chaveamentos são apagados deste navegador "
+      + "e da central (some também do aplicativo). Ao abrir o torneio de "
+      + "novo, os times da sua própria região voltam automaticamente.",
+      async () => {
+        await excluirTorneio();
+        toast("Torneio excluído.");
+        if (S.telaAtual === "torneio") telaTorneio({ interno: true });
+        else if (S.telaAtual === "admin") telaAdmin();
+        else telaInicio();
+      }));
+}
+/* Confere torneios/{uid} na central (1 leitura por abertura, só para
+   quem pode ser organizador: dono/líder/ADM ou com torneio neste
+   navegador) e, se for antigo, encaixa o cartão na tela atual. Nas
+   próximas aberturas confere de novo: o aviso volta até excluir. */
+async function conferirTorneioVelhoCentral() {
+  if (!S.user || DEMO) return;
+  if (torneioVelhoConferidoUid === S.user.uid) return;
+  if (diasTorneioVelho() > 0) { torneioVelhoConferidoUid = S.user.uid; return; }
+  const estado = estadoTorneio();
+  if (!ehOrganizadorConhecido() && !estado.criadoEm
+      && !torneioTemConteudo(estado)) return;
+  torneioVelhoConferidoUid = S.user.uid;
+  try {
+    const doc = await dbGet(`torneios/${S.user.uid}`);
+    if (!doc) return;
+    const atualizadoEm = Number(doc.atualizadoEm) || 0;
+    const excluidoEm = LS.get("torneioExcluidoEm", 0);
+    if (excluidoEm && atualizadoEm <= excluidoEm) return;
+    let criadoEm = Number(doc.criadoEm) || 0;
+    if (!criadoEm && doc.estado) {
+      try {
+        const canonico = typeof doc.estado === "string"
+          ? JSON.parse(doc.estado) : doc.estado;
+        criadoEm = Number(canonico && canonico.criadoEm) || 0;
+      } catch (e) { /* sem data legível: sem aviso */ }
+    }
+    const dias = criadoEm
+      ? Math.floor((Date.now() - criadoEm) / 86400e3) : 0;
+    if (dias <= 30) return;
+    torneioVelhoCentral = { uid: S.user.uid, dias, atualizadoEm };
+    if ((S.telaAtual === "inicio" || S.telaAtual === "admin")
+        && !$("#aviso-torneio-velho")) {
+      const html = avisoTorneioVelhoHtml(true);
+      if (!html) return;
+      const caixa = document.createElement("div");
+      caixa.innerHTML = html;
+      const cartao = caixa.firstElementChild;
+      const faixaEl = S.telaAtual === "admin"
+        ? tela.querySelector(".faixa") : null;
+      if (faixaEl && faixaEl.nextSibling)
+        tela.insertBefore(cartao, faixaEl.nextSibling);
+      else if (faixaEl) tela.appendChild(cartao);
+      else tela.prepend(cartao);
+      ligarAvisoTorneioVelho();
+    }
+  } catch (e) {
+    torneioVelhoConferidoUid = "";   // tenta de novo na próxima tela
+  }
 }
 
 /* Aviso de nova atualização do app: central guarda a versão mais nova
@@ -918,6 +1031,7 @@ function telaInicio() {
          style="text-decoration:none">Entrar no grupo do WhatsApp</a>
     </div>` : "";
   tela.innerHTML = `
+    ${avisoTorneioVelhoHtml(true)}
     ${bannerHtml}
     ${msgHtml}
     ${msgAdmHtml}
@@ -969,6 +1083,8 @@ function telaInicio() {
     };
     iniciarCarrosselAutomatico(car);
   }
+  ligarAvisoTorneioVelho();
+  conferirTorneioVelhoCentral();
   conferirAtualizacaoApp();
   window.scrollTo(0, 0);
 }
@@ -1478,6 +1594,7 @@ function telaAdmin() {
   const selo = papel === "lider" ? "LÍDER" : papel === "dono" ? "DONO" : "ADM";
   tela.innerHTML = `
     ${faixa("Administração", S.perfil.regiaoNome, selo)}
+    ${avisoTorneioVelhoHtml(true)}
     <div class="cartao">
       <h2>Banners do evento</h2>
       <p class="sub">Até ${MAX_BANNERS} banners em pilha de cartas no topo da tela inicial,
@@ -1604,6 +1721,8 @@ function telaAdmin() {
       <div class="linha-botoes"><button class="btn pequeno claro" id="adm-erros">Ver registro de erros</button></div>
     </div>
     <button class="btn branco" id="adm-voltar">Voltar ao início</button>`;
+  ligarAvisoTorneioVelho();
+  conferirTorneioVelhoCentral();
   $("#adm-voltar").onclick = telaInicio;
   const ligarSe = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
   ligarSe("#adm-msg-lider", () => escreverMensagem("lider"));
@@ -2645,6 +2764,7 @@ function salvarTorneio(estado) {
    impede o documento antigo de "ressuscitar" se a exclusão na central
    falhar (sem internet) e a tela abrir de novo. */
 async function excluirTorneio() {
+  torneioVelhoCentral = null;
   LS.del("torneioV2");
   LS.del("torneioAssinaturaCentral");
   LS.set("torneioExcluidoEm", Date.now());
@@ -3014,16 +3134,7 @@ function telaTorneio(opcoes) {
   S.telaAtual = "torneio"; mostrarTopo(true);
   const estado = estadoTorneio();
   const regiaoNome = (S.perfil && S.perfil.regiaoNome) || "";
-  const diasTorneio = estado.criadoEm
-    ? Math.floor((Date.now() - estado.criadoEm) / 86400e3) : 0;
-  const avisoVelhoHtml = diasTorneio > 30 ? `
-    <div class="cartao" style="border:2px solid #f5b921">
-      <h2>⚠️ Torneio antigo (${diasTorneio} dias)</h2>
-      <p class="sub">Este torneio foi criado há mais de 30 dias e continua
-        guardado na central. Quando ele terminar, exclua para não acumular
-        torneio velho na sua conta.</p>
-      <button class="btn perigo" id="tor-excluir-velho">Excluir este torneio</button>
-    </div>` : "";
+  const avisoVelhoHtml = avisoTorneioVelhoHtml(false);
   const regiaoAutoHtml = regiaoNome ? `
       <p class="ajuda" id="tor-regiao-auto">${torneioRegiaoAutoStatus === "erro"
         ? "Sua região (automática): não consegui buscar os times agora. Confira a internet e toque em “Atualizar times da minha região”."
@@ -3398,8 +3509,7 @@ function telaTorneio(opcoes) {
       });
   const btnLimpar = $("#tor-limpar");
   if (btnLimpar) btnLimpar.onclick = pedirExclusaoTorneio;
-  const btnExcluirVelho = $("#tor-excluir-velho");
-  if (btnExcluirVelho) btnExcluirVelho.onclick = pedirExclusaoTorneio;
+  ligarAvisoTorneioVelho();
 
   /* Abertura de verdade (não redesenho interno): lê o torneio da central
      e traz os times da própria região automaticamente, 1x por sessão. */
