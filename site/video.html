@@ -7,27 +7,76 @@
 <title>Vídeo da semana — Esportes FJU</title>
 <style>
   html, body { margin: 0; padding: 0; height: 100%; background: #10231a; overflow: hidden; }
-  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #player, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
   #aviso { color: #fff; font-family: system-ui, sans-serif; text-align: center; padding: 24px; }
+  #aviso a { color: #7ee2a8; }
 </style>
 </head>
 <body>
 <div id="aviso">Carregando o vídeo…</div>
+<div id="player"></div>
 <script>
-  // Página real (origem https) com o player embutido: é o caminho de
-  // reserva do aplicativo Android (v2.3). O YouTube exige o Referer de
-  // quem embute; numa página de verdade o navegador manda sozinho,
-  // igual acontece no site. Só aceita ID de vídeo válido (11 chars).
+  // Página real (origem https) com o player embutido: é o PRIMEIRO
+  // caminho do aplicativo Android (v2.5) e funciona igual ao site.
+  // O YouTube exige o Referer de quem embute; numa página de verdade
+  // o navegador manda sozinho. Usa a API oficial do player para
+  // avisar o aplicativo (ponte AndroidVideo, quando existe) quando o
+  // player fica PRONTO de verdade ou dá erro — página terminar de
+  // carregar não prova nada, porque a página de erro do YouTube
+  // também "termina de carregar" (era o furo da v2.3 no aparelho).
+  // Só aceita ID de vídeo válido (11 caracteres).
   (function () {
+    var aviso = document.getElementById("aviso");
     var m = /[?&]v=([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/.exec(location.search);
-    if (!m) { document.getElementById("aviso").textContent = "Vídeo não encontrado."; return; }
-    var f = document.createElement("iframe");
-    f.src = "https://www.youtube-nocookie.com/embed/" + m[1] + "?rel=0&playsinline=1";
-    f.title = "Vídeo da semana";
-    f.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen";
-    f.allowFullscreen = true;
-    f.referrerPolicy = "strict-origin-when-cross-origin";
-    document.body.appendChild(f);
+    if (!m) { aviso.textContent = "Vídeo não encontrado."; return; }
+    var id = m[1];
+    var ponte = window.AndroidVideo || null;
+    var resolvido = false;
+    function pronto() {
+      if (resolvido) return; resolvido = true;
+      aviso.style.display = "none";
+      if (ponte && ponte.pronto) ponte.pronto();
+    }
+    function falhou(codigo) {
+      if (resolvido) return; resolvido = true;
+      aviso.innerHTML = "O vídeo não carregou aqui dentro. " +
+        '<a href="https://www.youtube.com/watch?v=' + id +
+        '" target="_blank" rel="noopener">Abrir no YouTube</a>';
+      if (ponte && ponte.falhou) ponte.falhou(String(codigo || ""));
+    }
+    // Se a API não responder logo, avisa o app para tentar outro
+    // caminho; fora do app, cai no iframe simples de reserva.
+    var relogio = setTimeout(function () {
+      if (resolvido) return;
+      if (ponte) { falhou("timeout"); return; }
+      var f = document.createElement("iframe");
+      f.src = "https://www.youtube-nocookie.com/embed/" + id +
+        "?rel=0&playsinline=1";
+      f.title = "Vídeo da semana";
+      f.allow = "accelerometer; autoplay; clipboard-write; " +
+        "encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen";
+      f.allowFullscreen = true;
+      f.referrerPolicy = "strict-origin-when-cross-origin";
+      f.onload = pronto;
+      document.body.appendChild(f);
+    }, 5000);
+    window.onYouTubeIframeAPIReady = function () {
+      new YT.Player("player", {
+        host: "https://www.youtube-nocookie.com",
+        videoId: id,
+        playerVars: { rel: 0, playsinline: 1, origin: location.origin },
+        events: {
+          onReady: function () { clearTimeout(relogio); pronto(); },
+          onError: function (e) {
+            clearTimeout(relogio); falhou(e && e.data);
+          }
+        }
+      });
+    };
+    var s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    s.onerror = function () { clearTimeout(relogio); falhou("api"); };
+    document.head.appendChild(s);
   })();
 </script>
 </body>
