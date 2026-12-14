@@ -51,7 +51,8 @@
       if (ponte) { falhou("timeout"); return; }
       var f = document.createElement("iframe");
       f.src = "https://www.youtube-nocookie.com/embed/" + id +
-        "?rel=0&playsinline=1";
+        "?rel=0&playsinline=1" +
+        (/[?&]app=/.test(location.search) ? "&autoplay=1" : "");
       f.title = "Vídeo da semana";
       f.allow = "accelerometer; autoplay; clipboard-write; " +
         "encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen";
@@ -64,7 +65,8 @@
       new YT.Player("player", {
         host: "https://www.youtube-nocookie.com",
         videoId: id,
-        playerVars: { rel: 0, playsinline: 1, origin: location.origin },
+        playerVars: { rel: 0, playsinline: 1, origin: location.origin,
+          autoplay: /[?&]app=/.test(location.search) ? 1 : 0 },
         events: {
           onReady: function () { clearTimeout(relogio); pronto(); },
           onError: function (e) {
