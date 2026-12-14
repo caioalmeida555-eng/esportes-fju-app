@@ -448,7 +448,130 @@
     return y;
   }
 
-  const api = { gerar, agrupar, svgSimbolo, idadeValida, textoIdade, ehMenor,
+
+  /* PDF final do torneio (v2.3): participantes/times de cada
+     modalidade, passo a passo das rodadas com ganhadores e campeão em
+     destaque — mesmo visual do PDF de inscrições. dados:
+     {cidade, data, logo, abas:[{modalidade, genero, times:[{id,nome,
+     regiao,jogadores:[{nome,capitao}]}], rodadas:[[{a,b,vencedor,folga,
+     repescagem}]], campeao}]}. Sem WhatsApp de ninguém. */
+  function gerarTorneio(dados, JsPDF) {
+    const doc = new JsPDF({ unit: "mm", format: "a4",
+                            orientation: "portrait", compress: true });
+    doc.setProperties({ title: "Torneio — Esportes FJU",
+                        author: "Esportes FJU" });
+    const OURO = [245, 183, 49];
+    fundoPagina(doc);
+    let y = TOPO;
+    const garantir = altura => { if (y + altura > LIMITE && y > TOPO) y = novaPagina(doc); };
+    const bloco = (texto, estilo, tamanho, leading, cor, x) => {
+      const lista = quebrar(doc, texto, estilo, tamanho, UTIL - (x ? x - MARGEM : 0));
+      garantir(lista.length * leading * PT + 2);
+      y += linhas(doc, lista, x || MARGEM, y, estilo, tamanho, leading, cor) + 2;
+    };
+
+    const abas = dados.abas || [];
+    const totalTimes = abas.reduce((s, a) => s + (a.times || []).length, 0);
+    const altCab = 36;
+    doc.setFillColor(COR.escuro[0], COR.escuro[1], COR.escuro[2]);
+    doc.roundedRect(MARGEM, y, UTIL, altCab, 6 * PT, 6 * PT, "F");
+    if (dados.logo) doc.addImage(dados.logo, "PNG", MARGEM + 5, y + 5, 26, 26);
+    let ty = y + 6;
+    ty += linhas(doc, quebrar(doc, "Torneio — Esportes FJU", "bold", 25, UTIL - 37),
+      MARGEM + 32, ty, "bold", 25, 29, COR.branco);
+    ty += linhas(doc, quebrar(doc, "Resultado final  •  " + (dados.cidade || "")
+      + "  •  " + (dados.data || ""), "normal", 12.5, UTIL - 37),
+      MARGEM + 32, ty, "normal", 12.5, 16, COR.subtitulo);
+    linhas(doc, quebrar(doc, totalTimes + (totalTimes === 1
+      ? " time participante" : " times participantes") + ", em " + abas.length
+      + (abas.length === 1 ? " modalidade" : " modalidades"),
+      "normal", 12.5, UTIL - 37), MARGEM + 32, ty, "normal", 12.5, 16, COR.subtitulo);
+    y = espaco(doc, y + altCab, 6);
+
+    for (const aba of abas) {
+      const porId = id => (aba.times || []).find(t => t.id === id)
+        || { nome: "Time removido", regiao: "" };
+      garantir(20);
+      doc.setFillColor(COR.escuro[0], COR.escuro[1], COR.escuro[2]);
+      doc.roundedRect(MARGEM, y, UTIL, 15, 6 * PT, 6 * PT, "F");
+      linhas(doc, quebrar(doc, aba.modalidade + " — " + rotuloGenero(aba.genero),
+        "bold", 18, UTIL - 10), MARGEM + 5, y + 3.5, "bold", 18, 22, COR.branco);
+      y = espaco(doc, y + 15, 4);
+
+      if (aba.campeao) {
+        const campeao = porId(aba.campeao);
+        garantir(32);
+        doc.setFillColor(OURO[0], OURO[1], OURO[2]);
+        doc.roundedRect(MARGEM, y, UTIL, 26, 8 * PT, 8 * PT, "F");
+        linhas(doc, ["CAMPEÃO"], LARG / 2, y + 2, "normal", 20, 24, COR.texto, "center");
+        linhas(doc, quebrar(doc, String(campeao.nome || "").toUpperCase(),
+          "bold", 22, UTIL - 10), LARG / 2, y + 10, "bold", 22, 26, COR.texto, "center");
+        if (campeao.regiao)
+          linhas(doc, [campeao.regiao], LARG / 2, y + 19, "normal", 12, 15, COR.texto, "center");
+        y = espaco(doc, y + 26, 5);
+      }
+
+      bloco("Participantes (" + (aba.times || []).length + ")", "bold", 15, 18, COR.escuro);
+      for (const time of aba.times || []) {
+        garantir(13);
+        doc.setFillColor(COR.branco[0], COR.branco[1], COR.branco[2]);
+        doc.roundedRect(MARGEM, y, UTIL, 10.5, 5 * PT, 5 * PT, "F");
+        linhas(doc, quebrar(doc, time.nome + (time.id === aba.campeao
+          ? "  (campeão)" : ""), "bold", 13.5, UTIL * 0.62),
+          MARGEM + 4, y + 2.5, "bold", 13.5, 16, COR.texto);
+        if (time.regiao)
+          linhas(doc, [time.regiao], MARGEM + UTIL - 4, y + 2.5,
+            "normal", 11, 14, COR.cinza, "right");
+        y += 12;
+        const nomes = (time.jogadores || []).filter(j => j && j.nome)
+          .map(j => j.nome + (j.capitao ? " (capitão)" : "")).join(", ");
+        if (nomes) bloco("Jogadores: " + nomes, "normal", 11, 14, COR.cinza);
+      }
+      y = espaco(doc, y, 3);
+
+      const rodadas = aba.rodadas || [];
+      if (rodadas.length) {
+        bloco("Passo a passo das rodadas", "bold", 15, 18, COR.escuro);
+        let numeroJogo = 0;
+        rodadas.forEach((rodada, r) => {
+          const ehFinal = rodada.length === 1 && !rodada[0].folga
+            && rodada[0].a && rodada[0].b && r > 0
+            && (aba.campeao || r === rodadas.length - 1);
+          bloco(ehFinal ? "Final" : (r + 1) + "ª rodada",
+            "bold", 13.5, 17, COR.medio);
+          for (const jogo of rodada) {
+            if (jogo.folga || !jogo.b) {
+              bloco("• " + porId(jogo.a).nome + " — folga, avançou direto",
+                "normal", 12, 15, COR.texto);
+              continue;
+            }
+            numeroJogo++;
+            bloco("Jogo " + numeroJogo + ": " + porId(jogo.a).nome + " × "
+              + porId(jogo.b).nome + (jogo.repescagem ? " (repescagem)" : ""),
+              "normal", 12.5, 16, COR.texto);
+            if (jogo.vencedor)
+              bloco("Ganhador: " + porId(jogo.vencedor).nome,
+                "bold", 12.5, 16, COR.escuro, MARGEM + 6);
+            else
+              bloco("Aguardando o ganhador", "normal", 12, 15, COR.cinza,
+                MARGEM + 6);
+          }
+        });
+      }
+      y = espaco(doc, y, 6);
+    }
+
+    const paginas = doc.getNumberOfPages();
+    for (let p = 1; p <= paginas; p++) {
+      doc.setPage(p);
+      fonte(doc, "normal", 9, COR.cinza);
+      doc.text("Esportes FJU — Torneio", MARGEM, ALT - 12);
+      doc.text("Página " + p, LARG - MARGEM, ALT - 12, { align: "right" });
+    }
+    return doc;
+  }
+
+  const api = { gerar, gerarTorneio, agrupar, svgSimbolo, idadeValida, textoIdade, ehMenor,
                 generoDe, rotuloGenero, ehModalidadeIndividual, MODALIDADES_INDIVIDUAIS };
   global.PdfInscricoes = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

@@ -8,8 +8,8 @@ const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
 const MAX_BANNERS = 10;
-const VERSAO_SITE = "site-2.2";
-const VERSAO_APP_ATUAL = "2.2"; // versão do app anunciada no botão de baixar
+const VERSAO_SITE = "site-2.3";
+const VERSAO_APP_ATUAL = "2.3"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
 const DONO_HASH = "57845615db4d21e928a66b65333a704d8eb1999bfbcfed188fa6f70dc332c6ed";
@@ -677,11 +677,12 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 2.2:</p>
+    <p class="sub">Novidades da versão 2.3:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li><strong>Vídeo da semana corrigido no aplicativo</strong>: baixe o aplicativo atualizado para o vídeo da sua região tocar direitinho também no Android.</li>
+      <li><strong>Vídeo da semana no aplicativo</strong>: o player agora carrega dentro do app do jeito que o YouTube exige, com tentativas automáticas se uma falhar.</li>
       <li><strong>Aviso de torneio antigo persistente</strong>: se o torneio passar de 30 dias, o aviso para excluir aparece na tela inicial, na administração e na tela do torneio, toda vez que o líder/organizador abrir o site — e só some quando o torneio for excluído.</li>
-      <li>Baixe o <strong>aplicativo atualizado (versão 2.2)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
+      <li><strong>PDF final do torneio</strong>: quando houver campeão, botão para baixar o PDF com participantes, passo a passo das rodadas e o campeão em destaque.</li>
+      <li>Baixe o <strong>aplicativo atualizado (versão 2.3)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -2163,6 +2164,46 @@ async function baixarPdfInscricoes(botao) {
   }
 }
 
+/* PDF final do torneio (v2.3): participantes, passo a passo das
+   rodadas com ganhadores e campeão em destaque, de todas as
+   modalidades. Botão aparece quando há campeão. */
+async function baixarPdfTorneio(estado, botao) {
+  const temCampeao = Object.values(estado.chaves || {})
+    .some(c => c && c.campeao);
+  if (!temCampeao) { toast("O PDF final fica pronto quando houver um campeão."); return; }
+  const textoOriginal = botao ? botao.textContent : "";
+  if (botao) { botao.disabled = true; botao.textContent = "Gerando PDF…"; }
+  try {
+    const abas = [];
+    for (const mod of modalidadesEquipe()) {
+      for (const genero of ["masculino", "feminino"]) {
+        const chave = chaveTorneio(mod.nome, genero);
+        const times = estado.times.filter(t =>
+          chaveTorneio(t.modalidade, t.genero) === chave);
+        if (!times.length) continue;
+        const c = estado.chaves[chave] || { rodadas: [], campeao: null };
+        abas.push({ modalidade: mod.nome, genero, times,
+                    rodadas: c.rodadas || [], campeao: c.campeao || null });
+      }
+    }
+    const [JsPDF, logo] = await Promise.all(
+      [carregarJsPdf(), logoDataUrl().catch(() => null)]);
+    const hoje = new Date();
+    const data = hoje.toLocaleDateString("pt-BR",
+      { day: "numeric", month: "long", year: "numeric" });
+    const doc = window.PdfInscricoes.gerarTorneio(
+      { cidade: (S.perfil && S.perfil.regiaoNome) || "", data, logo, abas },
+      JsPDF);
+    doc.save("torneio-esportes-fju-final.pdf");
+    toast("PDF final do torneio baixado! 🏆");
+  } catch (e) {
+    registrarErro("torneio", "gerar PDF final: " + (e.message || e));
+    toast("Não consegui gerar o PDF. Confira a internet e tente de novo.");
+  } finally {
+    if (botao) { botao.disabled = false; botao.textContent = textoOriginal; }
+  }
+}
+
 /* ---------------- inscrições na ADM ---------------- */
 async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
   S.filtroInscAdmAtual = modalidadeFiltro;
@@ -3218,6 +3259,7 @@ function telaTorneio(opcoes) {
       <div class="torneio-campeao"><div class="trofeu">🏆</div>
         <strong>CAMPEÃO: ${esc(porId(chave.campeao).nome.toUpperCase())}</strong>
         <span>${esc(porId(chave.campeao).regiao)} • ${esc(aba.modalidade)} ${esc(rotuloGenero(aba.genero))}</span>
+        <button class="btn" data-pdf-final>🏆 Baixar PDF final do torneio</button>
       </div>` : "";
     chaveHtml = `<h2 class="secao-titulo">Chaveamento</h2>
       <p class="secao-sub">Ganhadores avançam até o campeão. Em <strong>todas as
@@ -3301,6 +3343,8 @@ function telaTorneio(opcoes) {
     </div>
     <div class="aviso-torneo">Modalidades individuais não precisam de sorteio:
       cada um se apresenta por vez.</div>
+    ${Object.values(estado.chaves).some(c => c && c.campeao)
+      ? `<button class="btn" data-pdf-final>🏆 Baixar PDF final do torneio</button>` : ""}
     ${(estado.times.length || estado.pdfs.length
       || Object.keys(estado.chaves).length || estado.criadoEm)
       ? `<button class="btn perigo" id="tor-limpar">Limpar todo o torneio</button>` : ""}
@@ -3507,6 +3551,8 @@ function telaTorneio(opcoes) {
         telaTorneio({ interno: true });
         toast("Torneio excluído.");
       });
+  tela.querySelectorAll("[data-pdf-final]").forEach(b =>
+    b.onclick = () => baixarPdfTorneio(estado, b));
   const btnLimpar = $("#tor-limpar");
   if (btnLimpar) btnLimpar.onclick = pedirExclusaoTorneio;
   ligarAvisoTorneioVelho();
