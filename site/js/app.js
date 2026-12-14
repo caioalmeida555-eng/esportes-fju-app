@@ -7,8 +7,9 @@
 const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
-const VERSAO_SITE = "site-1.15";
-const VERSAO_APP_ATUAL = "1.9"; // versão do app anunciada no botão de baixar
+const MAX_BANNERS = 10;
+const VERSAO_SITE = "site-2.0";
+const VERSAO_APP_ATUAL = "2.0"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
 const DONO_HASH = "57845615db4d21e928a66b65333a704d8eb1999bfbcfed188fa6f70dc332c6ed";
@@ -73,6 +74,22 @@ function normalizarLinkGrupoWhatsApp(bruto) {
   const m = /^\s*(?:https?:\/\/)?(?:www\.)?chat\.whatsapp\.com\/([A-Za-z0-9_-]{10,64})(?:[/?#].*)?\s*$/i
     .exec(bruto || "");
   return m ? "https://chat.whatsapp.com/" + m[1] : "";
+}
+/* Vídeo da semana (v2.0): cada região cola o link do YouTube na
+   administração (regioes.linkVideo, igual ao link do WhatsApp) e o vídeo
+   toca embutido na tela inicial daquela região. Aceita watch, youtu.be,
+   shorts, live e embed; devolve o ID de 11 caracteres ou "". */
+function idVideoYouTube(bruto) {
+  const t = (bruto || "").trim();
+  if (!t) return "";
+  let m = /^(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{11})(?:[?&#].*)?$/i.exec(t);
+  if (m) return m[1];
+  m = /^([A-Za-z0-9_-]{11})$/.exec(t);   // ID puro colado também vale
+  return m ? m[1] : "";
+}
+function normalizarLinkVideo(bruto) {
+  const id = idVideoYouTube(bruto);
+  return id ? "https://www.youtube.com/watch?v=" + id : "";
 }
 function whatsappFormatado(bruto) {
   let d = (bruto || "").replace(/\D/g, "");
@@ -145,7 +162,8 @@ const S = {
   user: null,            // {uid, email, photoURL}
   perfil: null,          // {nomeCompleto, regiaoId, regiaoNome}
   regiao: null,          // documento regioes/{id}
-  banner: null,          // dataURL ou null
+  banner: null,          // dataURL do 1º banner ou null (compatibilidade)
+  banners: [],           // [dataURL] até 10, carrossel empilhado (v2.0)
   carrossel: [],         // [dataURL]
   papel: null,           // "dono" | "lider" | "adm" | null (sessão de administração)
   nomeAdm: "",           // nome do ADM logado (assina a mensagem do ADM)
@@ -214,7 +232,29 @@ function demoSeed() {
     mensagemAdmTs: agora - 1800e3,
     bannerVersao: 0, carrosselVersoes: [], versao: agora, atualizadoEm: agora,
     linkWhatsApp: "https://chat.whatsapp.com/ExemploGrupoFJU123456",
+    linkVideo: "", qtdBanners: 0, versaoBanners: 0,
   };
+  demoDB["usuarios/demo-dono"] = { nomeCompleto: "Dono da Central", email: "dono@exemplo.com",
+    regiaoId: ID_CAPITAL, regiaoNome: NOME_CAPITAL, atualizadoEm: agora };
+  demoDB["usuarios/demo-maria"] = { nomeCompleto: "Maria Clara Souza", email: "maria@exemplo.com",
+    regiaoId: "alhandra", regiaoNome: "Alhandra", atualizadoEm: agora };
+  demoDB["usuarios/demo-pedro"] = { nomeCompleto: "Pedro Silva Santos", email: "pedro@exemplo.com",
+    regiaoId: "pedras-de-fogo", regiaoNome: "Pedras de Fogo", atualizadoEm: agora };
+  demoDB["feedback/demo-1"] = { uid: "demo-maria", nome: "Maria Clara Souza", regiao: "Alhandra",
+    regiaoId: "alhandra", texto: "O site ficou muito bom!", ts: agora - 86400e3 };
+  demoDB["feedback/demo-velho"] = { uid: "demo-pedro", nome: "Pedro Silva Santos",
+    regiao: "Pedras de Fogo", regiaoId: "pedras-de-fogo",
+    texto: "Feedback antigo de exemplo (some na limpeza semanal).", ts: agora - 9 * 86400e3 };
+  demoDB["regioes/alhandra"] = { nome: "Alhandra", igrejas: [], mensagem: "", mensagemTs: 0,
+    mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0, vagas: {}, liderUid: "",
+    liderNome: "", bannerVersao: 0, carrosselVersoes: [], linkVideo: "",
+    qtdBanners: 0, versaoBanners: 0, versao: agora, atualizadoEm: agora };
+  demoDB["regioes/alhandra/privado/convite"] = { codigoHash: "demo", criadoEm: agora };
+  demoDB["regioes/pedras-de-fogo"] = { nome: "Pedras de Fogo", igrejas: [], mensagem: "",
+    mensagemTs: 0, mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0, vagas: {},
+    liderUid: "demo-pedro", liderNome: "Pedro Silva Santos", bannerVersao: 0,
+    carrosselVersoes: [], linkVideo: "", qtdBanners: 0, versaoBanners: 0,
+    versao: agora, atualizadoEm: agora };
   demoDB[`regioes/${ID_CAPITAL}/adms/carlos`] = { nome: "Carlos", senha: "1234", senhaHash: "", ativo: true, atualizadoEm: agora };
   demoDB[`regioes/${ID_CAPITAL}/adms/ana`] = { nome: "Ana", senha: "5678", senhaHash: "", ativo: true, atualizadoEm: agora };
   demoDB[`regioes/${ID_CAPITAL}/times/ABC234`] = {
@@ -330,6 +370,7 @@ function abrirTelaSite(tela) {
     admin: () => telaAdmin(), adms: () => telaAdms(),
     admInscricoes: () => telaInscricoesAdm(S.filtroInscAdmAtual, S.generoInscAdmAtual),
     erros: () => telaErros(), dono: () => telaDono(),
+    torneio: () => telaTorneio(),
   };
   (d[tela] || d.inicio)();
 }
@@ -515,7 +556,7 @@ async function depoisDoLogin() {
      sincroniza atrás; ninguém fica preso no "Entrando…". */
   const cacheRegiao = LS.get("regiaoCache", null);
   if (cacheRegiao && cacheRegiao.id === perfil.regiaoId && !S.pendenteTime) {
-    S.regiao = cacheRegiao.doc; S.banner = null; S.carrossel = [];
+    S.regiao = cacheRegiao.doc; S.banner = null; S.banners = []; S.carrossel = [];
     telaInicio();
   }
   const pDono = comTimeout(dbGet("config/dono"), 2500, null)
@@ -534,16 +575,52 @@ async function carregarRegiao() {
   try { doc = await comTimeout(dbGet(`regioes/${id}`), 3000, null); } catch (e) { registrarErro("inicio", "ler região: " + (e.message || e)); }
   if (doc) LS.set("regiaoCache", { id, doc });
   else { const c = LS.get("regiaoCache", null); if (c && c.id === id) doc = c.doc; }
-  S.regiao = doc || { nome: S.perfil.regiaoNome, mensagem: "", mensagemTs: 0, mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0, vagas: {}, liderUid: "", liderNome: "", bannerVersao: 0, carrosselVersoes: [] };
-  S.banner = null; S.carrossel = [];
+  S.regiao = doc || { nome: S.perfil.regiaoNome, mensagem: "", mensagemTs: 0, mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0, vagas: {}, liderUid: "", liderNome: "", bannerVersao: 0, carrosselVersoes: [], linkVideo: "", qtdBanners: 0, versaoBanners: 0 };
+  S.banner = null; S.banners = []; S.carrossel = [];
   try {
     /* Imagens em paralelo com teto de tempo: antes eram uma a uma
-       (banner + até 15 do carrossel) segurando a entrada. */
+       (banners + até 15 do carrossel) segurando a entrada.
+       Banners empilhados (v2.0): regioes.qtdBanners (0..10) diz quantos
+       há em imagens/ban0..ban9 e regioes.versaoBanners é a conferência
+       leve — se a versão guardada neste navegador é a mesma, usa o cache
+       local sem baixar de novo (economia da central gratuita). Região
+       antiga, sem qtdBanners, cai no banner único de sempre
+       (imagens/banner + bannerVersao) como reserva. */
     const versoes = S.regiao.carrosselVersoes || [];
     const pedidos = [];
-    if (S.regiao.bannerVersao) pedidos.push(
+    const qtdBanners = Math.max(0, Math.min(MAX_BANNERS,
+      parseInt(S.regiao.qtdBanners, 10) || 0));
+    const versaoBanners = S.regiao.versaoBanners || S.regiao.bannerVersao || 0;
+    const cacheBanners = LS.get("bannersCache", null);
+    if (cacheBanners && cacheBanners.id === id
+        && cacheBanners.versao === versaoBanners && versaoBanners
+        && Array.isArray(cacheBanners.banners)
+        && cacheBanners.banners.length === Math.max(qtdBanners, S.regiao.bannerVersao ? 1 : 0)) {
+      S.banners = cacheBanners.banners;
+      S.banner = S.banners[0] || null;
+    } else if (qtdBanners > 0) {
+      const bans = [];
+      for (let i = 0; i < qtdBanners; i++) {
+        const idx = i;
+        pedidos.push(comTimeout(dbGet(`regioes/${id}/imagens/ban${idx}`), 4000, null)
+          .then(img => { if (img && img.base64) bans[idx] = "data:image/jpeg;base64," + img.base64; })
+          .catch(() => {}));
+      }
+      pedidos.push(Promise.all(pedidos.slice()).then(() => {
+        S.banners = bans.filter(Boolean);
+        S.banner = S.banners[0] || null;
+        if (S.banners.length === qtdBanners)
+          LS.set("bannersCache", { id, versao: versaoBanners, banners: S.banners });
+      }));
+    } else if (S.regiao.bannerVersao) pedidos.push(
       comTimeout(dbGet(`regioes/${id}/imagens/banner`), 4000, null)
-        .then(img => { if (img && img.base64) S.banner = "data:image/jpeg;base64," + img.base64; })
+        .then(img => {
+          if (img && img.base64) {
+            S.banner = "data:image/jpeg;base64," + img.base64;
+            S.banners = [S.banner];
+            LS.set("bannersCache", { id, versao: versaoBanners, banners: S.banners });
+          }
+        })
         .catch(() => {}));
     const car = [];
     for (let i = 0; i < Math.min(versoes.length, MAX_CARROSSEL); i++) {
@@ -600,13 +677,13 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 1.9:</p>
+    <p class="sub">Novidades da versão 2.0:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li>Agora cada modalidade tem <strong>Masculino e Feminino</strong> separados: toque na modalidade e escolha.</li>
-      <li>Modalidades <strong>individuais</strong> (jiu-jitsu, BMX, tênis de mesa, xadrez, dama, dominó, atletismo, natação e skate) fazem a inscrição direta, <strong>sem capitão, time nem link</strong>.</li>
-      <li>Modalidades novas: <strong>Cabo de guerra, Natação e Skate</strong>.</li>
-      <li>O site <strong>entra bem mais rápido</strong> agora.</li>
-      <li>Baixe o <strong>aplicativo atualizado (versão 1.9)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
+      <li><strong>Banner empilhado</strong>: agora são até 10 banners em pilha de cartas, trocando a cada 4 segundos. O carrossel de imagens troca a cada 3 segundos.</li>
+      <li><strong>Vídeo da semana</strong>: cada região pode colocar um vídeo do YouTube tocando aqui dentro, logo abaixo do carrossel.</li>
+      <li><strong>Feedback</strong>: conte o que achou do projeto na caixinha nova da tela inicial.</li>
+      <li>Na administração, <strong>sorteio do torneio</strong>: importe os PDFs das regiões, embaralhe os times e acompanhe o chaveamento até o campeão.</li>
+      <li>Baixe o <strong>aplicativo atualizado (versão 2.0)</strong> pelo botão aqui do site para ter as novidades também no Android.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -657,7 +734,7 @@ async function conferirAtualizacaoApp() {
   } catch (e) { /* sem aviso se a central não responder */ }
 }
 
-/* Carrossel automático: troca a cada 4 segundos, infinito (volta ao
+/* Carrossel automático: troca a cada 3 segundos (v2.0; era 4), infinito (volta ao
    começo). Pausa enquanto a pessoa arrasta e RETOMA depois — inclusive
    quando o navegador cancela o toque ao rolar a página (pointercancel),
    que era o que matava o avanço automático na v1.5/site-1.7: o
@@ -671,7 +748,7 @@ function iniciarCarrosselAutomatico(car) {
   const passo = () => car.firstElementChild.offsetWidth + 12;
   const agendar = () => {
     if (carrosselTimer) clearTimeout(carrosselTimer);
-    carrosselTimer = setTimeout(avancar, 4000);
+    carrosselTimer = setTimeout(avancar, 3000);
   };
   const avancar = () => {
     if (S.telaAtual !== "inicio" || !document.body.contains(car)) {
@@ -696,12 +773,108 @@ function iniciarCarrosselAutomatico(car) {
   agendar();
 }
 
+/* Banner empilhado (v2.0, prévia aprovada): até 10 cartas sobrepostas —
+   a da frente grande em pé, a anterior e a próxima aparecendo atrás nas
+   laterais como pilha de cartas. Troca a cada 4 segundos, infinito;
+   pausa com o toque/arrastar e com o mouse em cima (hover) e retoma
+   depois. Pontinhos clicáveis e arrastar para o lado também trocam. */
+let bannerTimer = null;
+function iniciarBannerEmpilhado(pilha) {
+  if (bannerTimer) { clearTimeout(bannerTimer); bannerTimer = null; }
+  if (!pilha) return;
+  const cartas = [...pilha.querySelectorAll(".banner-carta")];
+  const pontos = [...pilha.querySelectorAll(".banner-pontos button")];
+  const total = cartas.length;
+  if (total <= 1) return;
+  let idx = 0, pausado = false, toqueX = null;
+  function desenhar() {
+    cartas.forEach((carta, i) => {
+      let d = i - idx;
+      if (d > total / 2) d -= total;
+      if (d < -total / 2) d += total;
+      carta.className = "banner-carta" + (d === 0 ? " frente"
+        : d === 1 ? " atras-direita" : d === -1 ? " atras-esquerda" : " escondida");
+      carta.setAttribute("aria-hidden", d === 0 ? "false" : "true");
+    });
+    pontos.forEach((pt, i) => pt.classList.toggle("ativo", i === idx));
+  }
+  function agendar() {
+    if (bannerTimer) clearTimeout(bannerTimer);
+    bannerTimer = pausado ? null : setTimeout(avancar, 4000);
+  }
+  function avancar() {
+    if (S.telaAtual !== "inicio" || !document.body.contains(pilha)) {
+      bannerTimer = null; return;
+    }
+    idx = (idx + 1) % total;
+    desenhar(); agendar();
+  }
+  function irPara(i) { idx = ((i % total) + total) % total; desenhar(); agendar(); }
+  const pausar = () => { pausado = true; if (bannerTimer) { clearTimeout(bannerTimer); bannerTimer = null; } };
+  const retomar = () => { pausado = false; agendar(); };
+  pilha.addEventListener("pointerdown", e => { toqueX = e.clientX; pausar(); });
+  const soltar = e => {
+    if (toqueX !== null && e.clientX !== undefined) {
+      const dx = e.clientX - toqueX;
+      if (dx <= -40) irPara(idx + 1);
+      else if (dx >= 40) irPara(idx - 1);
+    }
+    toqueX = null; retomar();
+  };
+  pilha.addEventListener("pointerup", soltar);
+  pilha.addEventListener("pointercancel", () => { toqueX = null; retomar(); });
+  pilha.addEventListener("mouseenter", pausar);
+  pilha.addEventListener("mouseleave", retomar);
+  pilha.addEventListener("focusin", pausar);
+  pilha.addEventListener("focusout", retomar);
+  pontos.forEach((pt, i) => pt.onclick = () => irPara(i));
+  desenhar(); agendar();
+}
+
+/* Feedback (v2.0): a pessoa escreve na tela inicial e fica salvo na
+   central (coleção feedback, só o dono lê). A área do dono mostra os
+   últimos 7 dias e apaga os antigos — o reset semanal. Campos exatos
+   das regras: uid, nome, regiao, regiaoId, texto (máx. 1000), ts. */
+async function enviarFeedback(textoBruto, botao) {
+  const texto = (textoBruto || "").trim().slice(0, 1000);
+  if (texto.length < 3) { toast("Escreva seu feedback primeiro."); return false; }
+  if (!S.user || !S.perfil) { toast("Entre com sua conta para enviar o feedback."); return false; }
+  if (botao) { botao.disabled = true; botao.textContent = "Enviando…"; }
+  try {
+    const ts = Date.now();
+    await dbSet(`feedback/${S.user.uid}_${ts}`, {
+      uid: S.user.uid,
+      nome: (S.perfil.nomeCompleto || "").slice(0, 120),
+      regiao: (S.perfil.regiaoNome || "").slice(0, 80),
+      regiaoId: (S.perfil.regiaoId || "").slice(0, 80),
+      texto, ts,
+    });
+    toast("Feedback enviado! Obrigado por ajudar o projeto. 🙏");
+    return true;
+  } catch (e) {
+    registrarErro("inicio", "enviar feedback: " + (e.code || "") + " " + (e.message || e));
+    toast("Não consegui enviar agora. Confira a internet e tente de novo.");
+    return false;
+  } finally {
+    if (botao) { botao.disabled = false; botao.textContent = "Enviar feedback"; }
+  }
+}
+
 /* ---------------- tela inicial ---------------- */
 function telaInicio() {
   S.telaAtual = "inicio"; mostrarTopo(true);
   const r = S.regiao || {};
-  const bannerHtml = S.banner
-    ? `<div class="banner"><img src="${S.banner}" alt="Banner do evento"></div>`
+  const banners = (S.banners && S.banners.length) ? S.banners
+    : (S.banner ? [S.banner] : []);
+  const bannerHtml = banners.length > 1
+    ? `<div class="banner-pilha" id="banner-pilha" aria-label="Banners do evento">
+         <div class="banner-cartas">${banners.map((src, i) =>
+           `<div class="banner-carta${i === 0 ? " frente" : ""}"><img src="${src}" alt="Banner do evento ${i + 1}" draggable="false"></div>`).join("")}</div>
+         <div class="banner-pontos">${banners.map((_, i) =>
+           `<button type="button" class="${i === 0 ? "ativo" : ""}" aria-label="Ver banner ${i + 1}"></button>`).join("")}</div>
+       </div>`
+    : banners.length === 1
+    ? `<div class="banner"><img src="${banners[0]}" alt="Banner do evento"></div>`
     : `<div class="banner"><div class="banner-vazio"><img src="icons/logo.png?v=2" alt="">
          <strong>CAMPEONATO<br>FJU</strong><span>O banner do evento aparece aqui</span></div></div>`;
   const msgHtml = r.mensagem ? `
@@ -730,6 +903,15 @@ function telaInicio() {
     <div class="carrossel" id="carrossel">${S.carrossel.map(src => `<figure><img src="${src}" alt="Foto do evento" loading="lazy"></figure>`).join("")}</div>
     <div class="pontinhos" id="pontinhos">${S.carrossel.map((_, i) => `<span class="${i === 0 ? "ativo" : ""}"></span>`).join("")}</div>`
     : `<div class="carrossel-vazio">As fotos dos eventos aparecem aqui.</div>`;
+  const idVideo = idVideoYouTube(r.linkVideo);
+  const videoHtml = idVideo ? `
+    <h2 class="secao-titulo">Vídeo da semana</h2>
+    <div class="video-semana">
+      <iframe src="https://www.youtube-nocookie.com/embed/${idVideo}?rel=0"
+        title="Vídeo da semana" loading="lazy" allowfullscreen
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    </div>` : "";
   const linkGrupo = normalizarLinkGrupoWhatsApp(r.linkWhatsApp);
   const grupoHtml = linkGrupo ? `
     <div style="padding:4px 16px 0">
@@ -743,6 +925,7 @@ function telaInicio() {
     ${grupoHtml}
     <h2 class="secao-titulo">Carrossel de imagens</h2>
     ${carHtml}
+    ${videoHtml}
     <h2 class="secao-titulo">Modalidades</h2>
     <p class="secao-sub">Toque numa modalidade para se inscrever</p>
     <div class="grade-modalidades">
@@ -760,6 +943,13 @@ function telaInicio() {
       <p class="sub">Digite o código que o capitão compartilhou para entrar no time dele.</p>
       <input class="campo" id="ini-codigo" placeholder="Ex.: ABC234" style="text-transform:uppercase" maxlength="6">
       <button class="btn claro" id="ini-entrar-time">Entrar no time</button>
+    </div>
+    <div class="cartao">
+      <h2>💬 Feedback</h2>
+      <p class="sub">O que você achou do projeto? Conte aqui — sua opinião ajuda a melhorar o Esportes FJU.</p>
+      <textarea class="campo" id="ini-feedback" rows="3" maxlength="1000"
+        placeholder="Escreva seu feedback…"></textarea>
+      <button class="btn claro" id="ini-feedback-enviar">Enviar feedback</button>
     </div>`;
   tela.querySelectorAll("[data-modalidade]").forEach(b => b.onclick = () => telaEscolhaGenero(b.dataset.modalidade));
   $("#ini-entrar-time").onclick = () => {
@@ -767,6 +957,11 @@ function telaInicio() {
     if (cod.length < 4) { toast("Digite o código do time."); return; }
     telaJogador(cod);
   };
+  $("#ini-feedback-enviar").onclick = async ev => {
+    if (await enviarFeedback($("#ini-feedback").value, ev.target))
+      $("#ini-feedback").value = "";
+  };
+  iniciarBannerEmpilhado($("#banner-pilha"));
   const car = $("#carrossel");
   if (car) {
     car.onscroll = () => {
@@ -1259,6 +1454,24 @@ function escolherImagem(maxLarg, maxAlt, aoEscolher) {
   input.click();
 }
 
+function escolherImagens(maxLarg, maxAlt, maximo, aoEscolher) {
+  const input = document.createElement("input");
+  input.type = "file"; input.accept = "image/*"; input.multiple = true;
+  input.onchange = async () => {
+    const arquivos = [...(input.files || [])].slice(0, maximo);
+    if (!arquivos.length) return;
+    try {
+      const imgs = [];
+      for (const arq of arquivos) imgs.push(await comprimirImagem(arq, maxLarg, maxAlt));
+      aoEscolher(imgs);
+    } catch (e) {
+      registrarErro(S.telaAtual, "comprimir imagens: " + (e.message || e));
+      toast("Não consegui ler uma dessas imagens.");
+    }
+  };
+  input.click();
+}
+
 /* ---------------- administração ---------------- */
 function telaAdmin() {
   S.telaAtual = "admin"; mostrarTopo(true);
@@ -1267,13 +1480,20 @@ function telaAdmin() {
   tela.innerHTML = `
     ${faixa("Administração", S.perfil.regiaoNome, selo)}
     <div class="cartao">
-      <h2>Banner do evento</h2>
-      <p class="sub">Aparece em pé, inteiro, no topo da tela inicial.</p>
-      ${S.banner ? `<img class="previa-img previa-banner" src="${S.banner}" alt="Banner atual">` : `<p class="sub">Ainda não há banner.</p>`}
+      <h2>Banners do evento</h2>
+      <p class="sub">Até ${MAX_BANNERS} banners em pilha de cartas no topo da tela inicial,
+        trocando a cada 4 segundos • ${(S.banners || []).length} de ${MAX_BANNERS}</p>
+      <div id="adm-banners-lista">
+        ${(S.banners || []).map((src, i) => `
+          <div class="linha-item"><img class="thumb thumb-banner" src="${src}" alt="">
+            <span class="cresce">Banner ${i + 1}</span>
+            <button class="btn pequeno perigo" data-remover-banner="${i}">Remover</button></div>`).join("")
+          || `<p class="sub">Ainda não há banner.</p>`}
+      </div>
       <div id="adm-banner-previa"></div>
       <div class="linha-botoes">
-        <button class="btn pequeno" id="adm-banner-trocar">Trocar</button>
-        <button class="btn pequeno perigo" id="adm-banner-apagar">Apagar</button>
+        <button class="btn pequeno" id="adm-banner-add">Adicionar banners</button>
+        ${(S.banners || []).length ? `<button class="btn pequeno perigo" id="adm-banner-apagar-todos">Apagar todos</button>` : ""}
       </div>
     </div>
     <div class="cartao">
@@ -1314,6 +1534,20 @@ function telaAdmin() {
       </div>
     </div>
     <div class="cartao">
+      <h2>Vídeo da semana (YouTube)</h2>
+      <p class="sub">Cole o link de um vídeo do YouTube: ele toca dentro da tela inicial,
+        logo abaixo do carrossel, só para a sua região. Sem link, nada aparece.</p>
+      ${normalizarLinkVideo(r.linkVideo) ? `<p><strong>Atual:</strong> ${esc(normalizarLinkVideo(r.linkVideo))}</p>` : ""}
+      <label class="rotulo" for="adm-video-link">Link do vídeo no YouTube</label>
+      <input class="campo" id="adm-video-link" type="url" inputmode="url" autocomplete="off"
+             placeholder="https://www.youtube.com/watch?v=…" maxlength="300"
+             value="${esc(normalizarLinkVideo(r.linkVideo))}">
+      <div class="linha-botoes">
+        <button class="btn pequeno" id="adm-video-salvar">Salvar vídeo</button>
+        ${normalizarLinkVideo(r.linkVideo) ? `<button class="btn pequeno perigo" id="adm-video-remover">Remover</button>` : ""}
+      </div>
+    </div>
+    <div class="cartao">
       <h2>Carrossel</h2>
       <p class="sub">Fotos de lado • ${S.carrossel.length} de ${MAX_CARROSSEL}</p>
       <div id="adm-car-lista">
@@ -1339,6 +1573,14 @@ function telaAdmin() {
       <div class="linha-botoes">
         <button class="btn pequeno" id="adm-inscricoes">Ver inscrições</button>
         <button class="btn pequeno claro" id="adm-pdf">Baixar PDF das inscrições</button>
+      </div>
+    </div>
+    <div class="cartao">
+      <h2>🏆 Torneio — sorteio de times</h2>
+      <p class="sub">Importe os PDFs das regiões, embaralhe os times de cada modalidade
+        de equipe e acompanhe o chaveamento até o campeão.</p>
+      <div class="linha-botoes">
+        <button class="btn pequeno" id="adm-torneio">Abrir o torneio</button>
       </div>
     </div>
     <div class="cartao">
@@ -1404,6 +1646,36 @@ function telaAdmin() {
     confirmar("Remover o link do grupo?",
       "O botão de entrar no grupo some da tela inicial de todo mundo da região.",
       () => salvarLinkGrupo("", btnRemoverGrupo));
+  const salvarLinkVideo = async (link, botao) => {
+    if (botao) botao.disabled = true;
+    try {
+      const agora = Date.now();
+      await dbUpdate(`regioes/${S.perfil.regiaoId}`,
+        { linkVideo: link, versao: agora, atualizadoEm: agora });
+      S.regiao.linkVideo = link;
+      toast(link ? "Vídeo salvo! Já aparece na tela inicial da região."
+                 : "Vídeo removido.");
+      telaAdmin();
+    } catch (e) {
+      registrarErro("admin", "link do vídeo: " + (e.code || "") + " " + (e.message || e));
+      if (botao) botao.disabled = false;
+      toast("Não consegui salvar. Confira a internet e o seu acesso.");
+    }
+  };
+  $("#adm-video-salvar").onclick = ev => {
+    const link = normalizarLinkVideo($("#adm-video-link").value);
+    if (!link) {
+      toast("Esse link não é de vídeo do YouTube. Cole o link do vídeo (youtube.com ou youtu.be).");
+      return;
+    }
+    salvarLinkVideo(link, ev.target);
+  };
+  const btnRemoverVideo = $("#adm-video-remover");
+  if (btnRemoverVideo) btnRemoverVideo.onclick = () =>
+    confirmar("Remover o vídeo da semana?",
+      "O vídeo some da tela inicial de todo mundo da região.",
+      () => salvarLinkVideo("", btnRemoverVideo));
+  $("#adm-torneio").onclick = () => telaTorneio();
   $("#adm-inscricoes").onclick = () => telaInscricoesAdm(null);
   $("#adm-pdf").onclick = ev => baixarPdfInscricoes(ev.target);
   $("#adm-erros").onclick = telaErros;
@@ -1418,39 +1690,41 @@ function telaAdmin() {
       telaAdmin();
     });
   });
-  $("#adm-banner-trocar").onclick = () => escolherImagem(900, 1200, img => {
-    $("#adm-banner-previa").innerHTML = `
-      <p class="sub" style="margin-top:12px">Prévia — é assim que vai ficar:</p>
-      <img class="previa-img previa-banner" src="${img.dataUrl}" alt="Prévia do banner">
-      <button class="btn" id="adm-banner-publicar">Publicar banner</button>`;
-    $("#adm-banner-publicar").onclick = async ev => {
-      ev.target.disabled = true; ev.target.textContent = "Publicando na central…";
-      try {
-        const agora = Date.now(), id = S.perfil.regiaoId;
-        await dbBatch([
-          { tipo: "set", path: `regioes/${id}/imagens/banner`, dados: { base64: img.base64, versao: agora, atualizadoEm: agora } },
-          { tipo: "update", path: `regioes/${id}`, dados: { bannerVersao: agora, versao: agora, atualizadoEm: agora } },
-        ]);
-        S.banner = img.dataUrl; S.regiao.bannerVersao = agora;
-        toast("Banner publicado!"); telaAdmin();
-      } catch (e) {
-        registrarErro("admin", "publicar banner: " + (e.code || "") + " " + (e.message || e));
-        ev.target.disabled = false; ev.target.textContent = "Publicar banner";
-        toast("Não consegui publicar. Confira a internet e o seu acesso.");
-      }
-    };
+  tela.querySelectorAll("[data-remover-banner]").forEach(b => b.onclick = () => {
+    confirmar("Remover este banner?", "Ele sai da pilha de banners da tela inicial de todo mundo da região.", async () => {
+      const antes = S.banners.slice();
+      S.banners.splice(parseInt(b.dataset.removerBanner, 10), 1);
+      if (await publicarBanners()) { toast("Banner removido."); telaAdmin(); }
+      else S.banners = antes;
+    });
   });
-  $("#adm-banner-apagar").onclick = () => {
-    if (!S.banner) { toast("Ainda não há banner para apagar."); return; }
-    confirmar("Apagar o banner?", "O banner sai da tela inicial de todo mundo da região.", async () => {
-      try {
-        const agora = Date.now(), id = S.perfil.regiaoId;
-        await dbBatch([
-          { tipo: "delete", path: `regioes/${id}/imagens/banner` },
-          { tipo: "update", path: `regioes/${id}`, dados: { bannerVersao: 0, versao: agora, atualizadoEm: agora } },
-        ]);
-        S.banner = null; S.regiao.bannerVersao = 0; toast("Banner apagado."); telaAdmin();
-      } catch (e) { registrarErro("admin", "apagar banner: " + (e.message || e)); toast("Não consegui apagar agora."); }
+  const btnApagarBanners = $("#adm-banner-apagar-todos");
+  if (btnApagarBanners) btnApagarBanners.onclick = () =>
+    confirmar("Apagar todos os banners?", "A pilha de banners sai da tela inicial de todo mundo da região.", async () => {
+      const antes = S.banners.slice();
+      S.banners = [];
+      if (await publicarBanners()) { toast("Banners apagados."); telaAdmin(); }
+      else S.banners = antes;
+    });
+  $("#adm-banner-add").onclick = () => {
+    const faltam = MAX_BANNERS - (S.banners || []).length;
+    if (faltam <= 0) {
+      toast(`Já são ${MAX_BANNERS} banners, que é o máximo. Remova um para colocar outro.`);
+      return;
+    }
+    escolherImagens(900, 1200, faltam, imgs => {
+      $("#adm-banner-previa").innerHTML = `
+        <p class="sub" style="margin-top:12px">Prévia — ${imgs.length === 1 ? "é assim que vai ficar" : imgs.length + " banners novos"}:</p>
+        <div class="previa-banners">${imgs.map(img =>
+          `<img class="previa-img previa-banner" src="${img.dataUrl}" alt="Prévia do banner">`).join("")}</div>
+        <button class="btn" id="adm-banner-publicar">Publicar ${imgs.length === 1 ? "banner" : imgs.length + " banners"}</button>`;
+      $("#adm-banner-publicar").onclick = async ev => {
+        ev.target.disabled = true; ev.target.textContent = "Publicando na central…";
+        const antes = S.banners.slice();
+        S.banners = [...antes, ...imgs.map(i => i.dataUrl)].slice(0, MAX_BANNERS);
+        if (await publicarBanners()) { toast("Banner publicado!"); telaAdmin(); }
+        else { S.banners = antes; ev.target.disabled = false; ev.target.textContent = "Publicar banner"; }
+      };
     });
   };
   $("#adm-car-add").onclick = () => {
@@ -1472,6 +1746,42 @@ function telaAdmin() {
     });
   };
   window.scrollTo(0, 0);
+}
+/* Publica a pilha inteira: imagens/ban0..ban9 (apaga os que sobrarem),
+   regioes.qtdBanners + versaoBanners (conferência leve/cache) e mantém
+   o banner antigo (imagens/banner + bannerVersao) sincronizado com o
+   primeiro, para versões antigas do app/site continuarem vendo banner. */
+async function publicarBanners() {
+  const id = S.perfil.regiaoId, agora = Date.now();
+  const banners = (S.banners || []).slice(0, MAX_BANNERS);
+  try {
+    const ops = banners.map((src, i) => ({
+      tipo: "set", path: `regioes/${id}/imagens/ban${i}`,
+      dados: { base64: src.split(",")[1], versao: agora + i, atualizadoEm: agora },
+    }));
+    for (let i = banners.length; i < MAX_BANNERS; i++)
+      ops.push({ tipo: "delete", path: `regioes/${id}/imagens/ban${i}` });
+    if (banners.length) ops.push({
+      tipo: "set", path: `regioes/${id}/imagens/banner`,
+      dados: { base64: banners[0].split(",")[1], versao: agora, atualizadoEm: agora } });
+    else ops.push({ tipo: "delete", path: `regioes/${id}/imagens/banner` });
+    ops.push({ tipo: "update", path: `regioes/${id}`, dados: {
+      qtdBanners: banners.length, versaoBanners: agora,
+      bannerVersao: banners.length ? agora : 0,
+      versao: agora, atualizadoEm: agora } });
+    await dbBatch(ops);
+    S.banners = banners;
+    S.banner = banners[0] || null;
+    S.regiao.qtdBanners = banners.length;
+    S.regiao.versaoBanners = agora;
+    S.regiao.bannerVersao = banners.length ? agora : 0;
+    LS.set("bannersCache", { id, versao: agora, banners });
+    return true;
+  } catch (e) {
+    registrarErro("admin", "publicar banners: " + (e.code || "") + " " + (e.message || e));
+    toast("Não consegui publicar na central. Confira a internet e o seu acesso.");
+    return false;
+  }
 }
 async function publicarCarrossel() {
   const id = S.perfil.regiaoId, agora = Date.now();
@@ -1891,6 +2201,22 @@ async function telaDono() {
         Banner, mensagens e inscrições da região ficam.</p>
     </div>
     <div class="cartao">
+      <h2>Pessoas cadastradas</h2>
+      <p class="sub">Quem já fez login com o Google. Só o dono vê esta lista.</p>
+      <div id="dono-usuarios"><p class="sub">Carregando…</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Líderes por região</h2>
+      <p class="sub">Quem já usou o código e entrou como líder, e onde o código ainda está aguardando uso.</p>
+      <div id="dono-regioes"><p class="sub">Carregando…</p></div>
+    </div>
+    <div class="cartao">
+      <h2>💬 Feedback das pessoas</h2>
+      <p class="sub">Feedback dos últimos 7 dias. Os mais antigos são apagados
+        automaticamente (reset semanal, para não acumular).</p>
+      <div id="dono-feedback"><p class="sub">Carregando…</p></div>
+    </div>
+    <div class="cartao">
       <h2>Nova região</h2>
       <p class="sub">Além das cidades da Paraíba, cadastre uma região extra na lista.</p>
       <input class="campo" id="dono-nova-regiao" placeholder="Nome da região">
@@ -1904,8 +2230,16 @@ async function telaDono() {
     const id = idRegiao(seletor.valor);
     let doc = null;
     try { doc = await dbGet(`regioes/${id}`); } catch (e) {}
+    let situacao = "Sem líder registrado";
+    if (doc && doc.liderUid) situacao = "✅ Líder registrado: " + (doc.liderNome || "registrado");
+    else {
+      try {
+        const convite = await dbGet(`regioes/${id}/privado/convite`);
+        if (convite) situacao = "⏳ Código de líder aguardando uso";
+      } catch (e) { /* sem permissão de dono na central: fica o básico */ }
+    }
     $("#dono-info").innerHTML = `<strong>${esc(seletor.valor)}</strong><div class="mini" style="color:var(--cinza)">
-      ${doc && doc.liderUid ? "Líder: " + esc(doc.liderNome || "registrado") : "Sem líder registrado"}</div>`;
+      ${esc(situacao)}</div>`;
     return doc;
   }
   seletor.el.addEventListener("mudou", info);
@@ -1915,7 +2249,8 @@ async function telaDono() {
     if (!doc) {
       const agora = Date.now();
       doc = { nome, igrejas: [], mensagem: "", mensagemTs: 0, mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0, vagas: {}, liderUid: "", liderNome: "",
-              bannerVersao: 0, carrosselVersoes: [], versao: agora, atualizadoEm: agora };
+              bannerVersao: 0, carrosselVersoes: [], linkVideo: "", qtdBanners: 0, versaoBanners: 0,
+              versao: agora, atualizadoEm: agora };
       await dbSet(`regioes/${id}`, doc);
     }
     return doc;
@@ -1982,7 +2317,722 @@ async function telaDono() {
   };
   $("#dono-admin").onclick = async () => { S.papel = await papelAtual() || "dono"; telaAdmin(); };
   $("#dono-sair").onclick = telaInicio;
+  carregarAreaDono();
   window.scrollTo(0, 0);
+}
+
+/* Área do dono (v2.0): pessoas cadastradas (coleção usuarios), situação
+   do líder em cada região que já existe na central (líder registrado x
+   código aguardando uso em privado/convite) e feedback da semana
+   (filtra > 7 dias e apaga os antigos). Tudo leitura só do dono nas
+   regras; se a conta Google não for a do dono, cada cartão avisa. */
+async function carregarAreaDono() {
+  const aindaDono = () => S.telaAtual === "dono";
+  const semAcesso = `<p class="sub">Não consegui ler na central. Entre com a conta Google do dono para ver isto.</p>`;
+  // pessoas cadastradas
+  (async () => {
+    try {
+      const usuarios = (await dbList("usuarios"))
+        .sort((a, b) => String(a.nomeCompleto || "").localeCompare(String(b.nomeCompleto || ""), "pt-BR"));
+      if (!aindaDono() || !$("#dono-usuarios")) return;
+      $("#dono-usuarios").innerHTML = `
+        <p><strong>${usuarios.length}</strong> ${usuarios.length === 1 ? "pessoa cadastrada" : "pessoas cadastradas"}</p>
+        ${usuarios.map(u => `
+          <div class="linha-item"><div class="cresce">
+            <strong>${esc(u.nomeCompleto || "Sem nome")}</strong>
+            <div class="mini">${esc(u.regiaoNome || u.regiaoId || "sem região")}</div>
+          </div></div>`).join("") || `<p class="sub">Ninguém cadastrado ainda.</p>`}`;
+    } catch (e) {
+      if (aindaDono() && $("#dono-usuarios")) $("#dono-usuarios").innerHTML = semAcesso;
+    }
+  })();
+  // líderes por região
+  (async () => {
+    try {
+      const regioes = (await dbList("regioes"))
+        .sort((a, b) => String(a.nome || a._id).localeCompare(String(b.nome || b._id), "pt-BR"));
+      const linhas = await Promise.all(regioes.map(async r => {
+        if (r.liderUid) return { nome: r.nome || r._id, situacao: "lider", lider: r.liderNome || "registrado" };
+        let aguardando = false;
+        try { aguardando = !!(await dbGet(`regioes/${r._id}/privado/convite`)); } catch (e) {}
+        return { nome: r.nome || r._id, situacao: aguardando ? "aguardando" : "sem-codigo" };
+      }));
+      if (!aindaDono() || !$("#dono-regioes")) return;
+      const comLider = linhas.filter(l => l.situacao === "lider").length;
+      const aguardando = linhas.filter(l => l.situacao === "aguardando").length;
+      $("#dono-regioes").innerHTML = `
+        <p><strong>${comLider}</strong> com líder registrado • <strong>${aguardando}</strong> com código aguardando uso
+           • ${linhas.length} ${linhas.length === 1 ? "região na central" : "regiões na central"}</p>
+        ${linhas.map(l => `
+          <div class="linha-item"><div class="cresce">
+            <strong>${esc(l.nome)}</strong>
+            <div class="mini">${l.situacao === "lider" ? "✅ Líder registrado: " + esc(l.lider)
+              : l.situacao === "aguardando" ? "⏳ Código aguardando uso"
+              : "Sem líder e sem código gerado"}</div>
+          </div></div>`).join("") || `<p class="sub">Nenhuma região na central ainda.</p>`}`;
+    } catch (e) {
+      if (aindaDono() && $("#dono-regioes")) $("#dono-regioes").innerHTML = semAcesso;
+    }
+  })();
+  // feedback: mostra 7 dias, apaga os antigos
+  (async () => {
+    try {
+      const todos = await dbList("feedback");
+      const limite = Date.now() - 7 * 86400e3;
+      const recentes = todos.filter(f => (f.ts || 0) >= limite)
+        .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+      const antigos = todos.filter(f => (f.ts || 0) < limite);
+      let apagados = 0;
+      if (antigos.length) {
+        try {
+          for (let i = 0; i < antigos.length; i += 400)   // lote do Firestore: máx. 500
+            await dbBatch(antigos.slice(i, i + 400)
+              .map(f => ({ tipo: "delete", path: `feedback/${f._id}` })));
+          apagados = antigos.length;
+        } catch (e) { /* sem permissão: só filtra na tela */ }
+      }
+      if (!aindaDono() || !$("#dono-feedback")) return;
+      $("#dono-feedback").innerHTML = `
+        <p><strong>${recentes.length}</strong> ${recentes.length === 1 ? "feedback" : "feedbacks"} nos últimos 7 dias${apagados
+          ? ` • ${apagados} antigo${apagados === 1 ? "" : "s"} apagado${apagados === 1 ? "" : "s"} na limpeza semanal` : ""}</p>
+        ${recentes.map(f => `
+          <div class="linha-item"><div class="cresce">
+            <strong>${esc(f.nome || "Sem nome")}</strong>
+            <div class="mini">${esc(f.regiao || "")}${f.ts ? " • " + esc(horaMensagem(f.ts)) : ""}</div>
+            <div style="white-space:pre-wrap;word-break:break-word">${esc(f.texto || "")}</div>
+          </div></div>`).join("") || `<p class="sub">Nenhum feedback nesta semana ainda.</p>`}`;
+    } catch (e) {
+      if (aindaDono() && $("#dono-feedback")) $("#dono-feedback").innerHTML = semAcesso;
+    }
+  })();
+}
+
+/* ---------------- torneio: sorteio e chaveamento (v2.0, administração) ----------------
+   Líder/ADM organiza os confrontos das modalidades de EQUIPE (individual
+   não entra: cada um se apresenta por vez). Times vêm dos PDFs de
+   inscrições das regiões (importados aqui), dos times da própria região
+   ou digitados na mão. Embaralha, monta as rodadas, confirma/corrige o
+   vencedor de cada jogo e avança até o campeão. Ímpar: a liderança
+   escolhe folga (um avança direto) ou repescagem (um perdedor volta).
+   Tudo guardado neste navegador (localStorage), sem pesar na central. */
+function chaveTorneio(modalidade, genero) { return modalidade + "|" + genero; }
+function embaralharLista(lista) {
+  const a = lista.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const rnd = new Uint32Array(1); crypto.getRandomValues(rnd);
+    const j = rnd[0] % (i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+/* Monta uma rodada a partir dos classificados. Ímpar com mais de um:
+   repescagem traz um perdedor da rodada anterior (se houver) para
+   fechar o par; senão o último fica de folga e avança direto. */
+function montarRodadaTorneio(ids, modo, perdedores) {
+  const participantes = ids.slice();
+  let repescado = null;
+  if (participantes.length > 1 && participantes.length % 2 === 1
+      && modo === "repescagem" && perdedores && perdedores.length) {
+    repescado = perdedores[0];
+    participantes.push(repescado);
+  }
+  const jogos = [];
+  for (let i = 0; i + 1 < participantes.length; i += 2) {
+    jogos.push({ a: participantes[i], b: participantes[i + 1], vencedor: null,
+      folga: false, repescagem: participantes[i + 1] === repescado });
+  }
+  if (participantes.length % 2 === 1 && participantes.length > 1) {
+    const ultimo = participantes[participantes.length - 1];
+    jogos.push({ a: ultimo, b: null, vencedor: ultimo, folga: true, repescagem: false });
+  }
+  return { jogos, repescado };
+}
+/* Rodada terminou: ganhadores emparelham de novo, até sobrar o campeão. */
+function avancarChaveTorneio(chave) {
+  chave.campeao = null;
+  for (;;) {
+    const rodada = chave.rodadas[chave.rodadas.length - 1];
+    if (!rodada || !rodada.length || rodada.some(j => !j.vencedor)) return;
+    const ganhadores = rodada.map(j => j.vencedor);
+    if (ganhadores.length === 1) { chave.campeao = ganhadores[0]; return; }
+    const perdedores = rodada.filter(j => j.b && j.vencedor !== j.a).map(j => j.a)
+      .concat(rodada.filter(j => j.b && j.vencedor !== j.b).map(j => j.b));
+    chave.rodadas.push(montarRodadaTorneio(ganhadores, chave.modo, embaralharLista(perdedores)).jogos);
+  }
+}
+function estadoTorneio() {
+  const salvo = LS.get("torneioV2", null);
+  if (salvo && Array.isArray(salvo.times) && salvo.chaves) return salvo;
+  return { times: [], pdfs: [], chaves: {}, aba: "" };
+}
+function salvarTorneio(estado) { LS.set("torneioV2", estado); }
+function modalidadesEquipe() {
+  return window.MODALIDADES.filter(m => !ehModalidadeIndividual(m.nome));
+}
+
+/* ----- leitura do PDF de inscrições -----
+   1) dados estruturados, se o PDF trouxer (marcador FJU_TORNEIO_V1 em
+      base64 nos metadados — o PDF gerado aqui no site já traz — ou um
+      JSON com "times" embutido);
+   2) senão, lê o texto dos streams do PDF (jsPDF comprime com Flate:
+      descompacta com DecompressionStream do navegador, sem biblioteca)
+      e reconhece as seções "Modalidade — Masculino/Feminino" e os
+      cartões de time (nome do time seguido de "N jogadores"). */
+function decodificarBase64Utf8(b64) {
+  const bin = atob(b64.replace(/\s+/g, ""));
+  const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+  return new TextDecoder("utf-8").decode(bytes);
+}
+function normalizarTimesEstruturados(brutos, regiaoPadrao) {
+  if (!Array.isArray(brutos)) return [];
+  return brutos.map(t => ({
+    nome: String((t && (t.nome || t.nomeTime)) || "").trim(),
+    regiao: String((t && (t.regiao || t.regiaoNome || t.cidade)) || regiaoPadrao || "").trim(),
+    modalidade: String((t && t.modalidade) || "").trim(),
+    genero: t && t.genero === "feminino" ? "feminino" : "masculino",
+  })).filter(t => t.nome && t.modalidade && !ehModalidadeIndividual(t.modalidade));
+}
+function extrairEstruturadoTorneio(texto) {
+  if (!texto) return null;
+  const marcador = /FJU_TORNEIO_V1:([A-Za-z0-9+/=]{20,})/.exec(texto);
+  if (marcador) {
+    try {
+      const dados = JSON.parse(decodificarBase64Utf8(marcador[1]));
+      const times = normalizarTimesEstruturados(dados.times || dados, dados.regiao || dados.cidade);
+      if (times.length) return { regiao: dados.regiao || dados.cidade || "", times };
+    } catch (e) { /* cai para a leitura de texto */ }
+  }
+  const pos = texto.indexOf('"times"');
+  if (pos >= 0) {
+    const inicio = texto.lastIndexOf("{", pos);
+    if (inicio >= 0) {
+      let nivel = 0, emTexto = false, escapado = false;
+      for (let i = inicio; i < texto.length; i++) {
+        const c = texto[i];
+        if (emTexto) {
+          if (escapado) escapado = false;
+          else if (c === "\\") escapado = true;
+          else if (c === '"') emTexto = false;
+        } else if (c === '"') emTexto = true;
+        else if (c === "{") nivel++;
+        else if (c === "}" && --nivel === 0) {
+          try {
+            const dados = JSON.parse(texto.slice(inicio, i + 1));
+            const times = normalizarTimesEstruturados(dados.times, dados.regiao || dados.cidade);
+            if (times.length) return { regiao: dados.regiao || dados.cidade || "", times };
+          } catch (e) { /* não era JSON válido */ }
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+const WINANSI_EXTRA = { 0x80: "€", 0x82: "‚", 0x83: "ƒ", 0x84: "„", 0x85: "…",
+  0x86: "†", 0x87: "‡", 0x88: "ˆ", 0x89: "‰", 0x8a: "Š", 0x8b: "‹", 0x8c: "Œ",
+  0x8e: "Ž", 0x91: "‘", 0x92: "’", 0x93: "“", 0x94: "”", 0x95: "•", 0x96: "–",
+  0x97: "—", 0x98: "˜", 0x99: "™", 0x9a: "š", 0x9b: "›", 0x9c: "œ", 0x9e: "ž", 0x9f: "Ÿ" };
+function bytesPdfParaTexto(bytes) {
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    let t = "";
+    for (let i = 2; i + 1 < bytes.length; i += 2)
+      t += String.fromCharCode((bytes[i] << 8) | bytes[i + 1]);
+    return t;
+  }
+  return [...bytes].map(b => WINANSI_EXTRA[b] || String.fromCharCode(b)).join("");
+}
+function decodificarLiteralPdf(literal) {
+  const bytes = [];
+  for (let i = 0; i < literal.length; i++) {
+    const c = literal[i];
+    if (c !== "\\") { bytes.push(c.charCodeAt(0) & 0xff); continue; }
+    const prox = literal[++i];
+    if (prox === undefined) break;
+    if ("nrtbf".includes(prox)) bytes.push({ n: 10, r: 13, t: 9, b: 8, f: 12 }[prox]);
+    else if ("()\\".includes(prox)) bytes.push(prox.charCodeAt(0));
+    else if (prox >= "0" && prox <= "7") {
+      let octal = prox;
+      while (octal.length < 3 && literal[i + 1] >= "0" && literal[i + 1] <= "7")
+        octal += literal[++i];
+      bytes.push(parseInt(octal, 8) & 0xff);
+    } else if (prox !== "\n" && prox !== "\r") bytes.push(prox.charCodeAt(0) & 0xff);
+  }
+  return bytesPdfParaTexto(bytes);
+}
+function decodificarHexPdf(hex) {
+  const limpo = hex.replace(/\s+/g, "");
+  const bytes = [];
+  for (let i = 0; i < limpo.length; i += 2)
+    bytes.push(parseInt(limpo.slice(i, i + 2).padEnd(2, "0"), 16));
+  return bytesPdfParaTexto(bytes);
+}
+function linhasDoConteudoPdf(conteudo) {
+  const linhas = [];
+  const re = /\[((?:\s*(?:\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>|-?\d+(?:\.\d+)?))+)\]\s*TJ|\((?:\\.|[^\\()])*\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")/g;
+  let m;
+  while ((m = re.exec(conteudo)) !== null) {
+    if (m[1] !== undefined) {           // [ (parte) -20 (parte) ] TJ
+      let texto = "";
+      const reParte = /\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]+>|-?\d+(?:\.\d+)?/g;
+      let parte;
+      while ((parte = reParte.exec(m[1])) !== null) {
+        const p = parte[0];
+        if (p[0] === "(") texto += decodificarLiteralPdf(p.slice(1, -1));
+        else if (p[0] === "<") texto += decodificarHexPdf(p.slice(1, -1));
+        else if (parseFloat(p) < -180 && texto && !texto.endsWith(" ")) texto += " ";
+      }
+      linhas.push(texto);
+    } else if (m[2] !== undefined) {
+      linhas.push(decodificarHexPdf(m[2]));
+    } else {
+      const literal = /^\((?:\\.|[^\\()])*\)/.exec(m[0]);
+      if (literal) linhas.push(decodificarLiteralPdf(literal[0].slice(1, -1)));
+    }
+  }
+  return linhas.map(l => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+async function descompactarStreamPdf(bytes) {
+  if (typeof DecompressionStream === "undefined") return null;
+  for (const formato of ["deflate", "deflate-raw"]) {
+    try {
+      const fluxo = new Blob([bytes]).stream()
+        .pipeThrough(new DecompressionStream(formato));
+      /* bytes crus, sem decodificar UTF-8: o texto do jsPDF é WinAnsi
+         (Á, ã, — são bytes únicos) e o UTF-8 quebraria os acentos */
+      const crus = new Uint8Array(await new Response(fluxo).arrayBuffer());
+      let texto = "";
+      for (let i = 0; i < crus.length; i += 32768)
+        texto += String.fromCharCode(...crus.subarray(i, i + 32768));
+      return texto;
+    } catch (e) { /* tenta o próximo formato */ }
+  }
+  return null;
+}
+async function extrairTextoPdf(arquivo) {
+  const bytes = new Uint8Array(await arquivo.arrayBuffer());
+  let bruto = "";
+  for (let i = 0; i < bytes.length; i += 32768)
+    bruto += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  const estruturado = extrairEstruturadoTorneio(bruto);
+  if (estruturado) return { estruturado, linhas: [] };
+  const linhas = [];
+  const reStream = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let m;
+  while ((m = reStream.exec(bruto)) !== null) {
+    const inicio = m.index + m[0].indexOf(m[1]);
+    const conteudoBytes = bytes.subarray(inicio, inicio + m[1].length);
+    const conteudo = await descompactarStreamPdf(conteudoBytes) || m[1];
+    const doStream = extrairEstruturadoTorneio(conteudo);
+    if (doStream) return { estruturado: doStream, linhas: [] };
+    linhas.push(...linhasDoConteudoPdf(conteudo));
+  }
+  if (!linhas.length) linhas.push(...linhasDoConteudoPdf(bruto));
+  return { estruturado: null, linhas };
+}
+function analisarTextoPdfInscricoes(linhas) {
+  const titulos = new Map();
+  for (const mod of window.MODALIDADES) {
+    for (const genero of ["masculino", "feminino"]) {
+      titulos.set(normalizarBusca(mod.nome + " — " + rotuloGenero(genero)),
+        { modalidade: mod.nome, genero });
+    }
+  }
+  let regiao = "", atual = null;
+  const times = [], vistos = new Set();
+  for (let i = 0; i < linhas.length; i++) {
+    const linha = linhas[i];
+    if (!regiao) {
+      const cab = /^(.+?)\s*[•·]\s*\d{1,2}\/\d{1,2}\/\d{2,4}/.exec(linha);
+      if (cab && !/inscri/i.test(cab[1])) regiao = cab[1].trim();
+    }
+    const titulo = titulos.get(normalizarBusca(linha.replace(/\s+-\s+/g, " — ")));
+    if (titulo) {
+      const seguinte = linhas[i + 1] || "";
+      /* No resumo a linha seguinte é número/"Individual"; na seção de
+         verdade vem "N jogadores • M times" (ou inscritos, se individual). */
+      if (/jogador|inscrito/i.test(seguinte))
+        atual = ehModalidadeIndividual(titulo.modalidade) ? null : titulo;
+      continue;
+    }
+    if (!atual) continue;
+    let nome = "";
+    if (/^\d+\s+jogador(?:es)?$/.test(linha) && i > 0) nome = linhas[i - 1];
+    const rotulado = /^time\s*:\s*(.+)$/i.exec(linha);
+    if (rotulado) nome = rotulado[1].trim();
+    if (!nome || nome === "Lista de inscritos" || /^\d+\./.test(nome)
+        || /jogador|inscrito|CAPITÃO|resumo/i.test(nome) || nome.length > 80) continue;
+    const chave = normalizarBusca(atual.modalidade + "|" + atual.genero + "|" + nome);
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
+    times.push({ nome, modalidade: atual.modalidade, genero: atual.genero, regiao: "" });
+  }
+  for (const t of times) t.regiao = regiao;
+  return { regiao, times };
+}
+
+function telaTorneio() {
+  S.telaAtual = "torneio"; mostrarTopo(true);
+  const estado = estadoTorneio();
+  const combos = [];
+  for (const mod of modalidadesEquipe()) {
+    for (const genero of ["masculino", "feminino"]) {
+      const chave = chaveTorneio(mod.nome, genero);
+      if (estado.times.some(t => chaveTorneio(t.modalidade, t.genero) === chave))
+        combos.push({ chave, modalidade: mod.nome, genero });
+    }
+  }
+  if (!combos.some(c => c.chave === estado.aba))
+    estado.aba = combos.length ? combos[0].chave : "";
+  const aba = combos.find(c => c.chave === estado.aba) || null;
+  const timesAba = aba ? estado.times.filter(t =>
+    chaveTorneio(t.modalidade, t.genero) === aba.chave) : [];
+  const chave = aba ? estado.chaves[aba.chave] : null;
+  const porId = id => estado.times.find(t => t.id === id) || { nome: "Time removido", regiao: "" };
+
+  const abasHtml = combos.length ? `<div class="torneio-abas">${combos.map(c => {
+    const dup = combos.some(o => o.modalidade === c.modalidade && o.genero !== c.genero);
+    return `<button type="button" class="torneio-aba${c.chave === estado.aba ? " sel" : ""}"
+      data-aba="${esc(c.chave)}">${esc(c.modalidade)}${dup ? " • " + (c.genero === "feminino" ? "Fem." : "Masc.") : ""}</button>`;
+  }).join("")}</div>` : "";
+
+  const pdfsHtml = estado.pdfs.length ? `
+    <div class="cartao">
+      <h2>PDFs das regiões importados</h2>
+      ${estado.pdfs.map(pdf => `
+        <div class="linha-item">
+          <span class="torneio-check">✓</span>
+          <div class="cresce"><strong>${esc(pdf.regiao || pdf.nomeArquivo)}</strong>
+            <div class="mini">${pdf.qtd} ${pdf.qtd === 1 ? "time" : "times"} • ${esc(pdf.nomeArquivo)}</div></div>
+          <span class="torneio-selo">PDF lido</span>
+        </div>`).join("")}
+    </div>` : "";
+
+  const opcoesEquipe = modalidadesEquipe().map(m =>
+    `<option value="${esc(m.nome)}">${esc(m.nome)}</option>`).join("");
+
+  let chaveHtml = "";
+  if (aba && chave && chave.rodadas && chave.rodadas.length) {
+    let numeroJogo = 0;
+    const rodadasHtml = chave.rodadas.map((rodada, r) => {
+      const ehFinal = rodada.length === 1 && !rodada[0].folga
+        && (chave.campeao || r === chave.rodadas.length - 1)
+        && rodada.every(j => j.a && j.b);
+      const jogosHtml = rodada.map((jogo, j) => {
+        if (!jogo.folga) numeroJogo++;
+        if (jogo.folga) {
+          const t = porId(jogo.a);
+          return `<div class="torneio-folga"><div class="cresce">
+              <strong>${esc(t.nome)}</strong> <span class="mini">${esc(t.regiao)}</span></div>
+            <span class="torneio-selo forte">Folga: avança direto</span></div>`;
+        }
+        const lado = (id, repescagem) => {
+          const t = porId(id);
+          const venceu = jogo.vencedor === id;
+          const perdeu = jogo.vencedor && !venceu;
+          return `<button type="button" class="torneio-time${venceu ? " venceu" : ""}${perdeu ? " perdeu" : ""}"
+              data-vencedor="${r}|${j}|${esc(id)}" title="Toque se este time ganhou">
+              <strong>${esc(t.nome)}${venceu ? " ✓" : ""}</strong>
+              <span>${esc(t.regiao)}${repescagem ? " • repescagem" : ""}${venceu ? " • ganhou" : ""}</span>
+            </button>`;
+        };
+        return `<div class="torneio-jogo">
+            <span class="torneio-numero">${ehFinal ? "Final" : "Jogo " + numeroJogo}</span>
+            ${lado(jogo.a, false)}<span class="torneio-x">×</span>${lado(jogo.b, jogo.repescagem)}
+          </div>
+          ${jogo.vencedor ? `<div class="torneio-corrigir">
+            <span>${esc(porId(jogo.vencedor).nome)} venceu este jogo.</span>
+            <button type="button" class="btn pequeno claro" data-corrigir="${r}|${j}">↩ Corrigir vencedor</button>
+          </div>` : ""}`;
+      }).join("");
+      return `<h3 class="torneio-rodada">${ehFinal ? "Final" : (r + 1) + "ª rodada"}
+          <span>${rodada.some(j => !j.vencedor) ? "toque no ganhador" : "ganhadores avançam"}</span></h3>
+        ${jogosHtml}`;
+    }).join("");
+    const campeaoHtml = chave.campeao ? `
+      <div class="torneio-campeao"><div class="trofeu">🏆</div>
+        <strong>CAMPEÃO: ${esc(porId(chave.campeao).nome.toUpperCase())}</strong>
+        <span>${esc(porId(chave.campeao).regiao)} • ${esc(aba.modalidade)} ${esc(rotuloGenero(aba.genero))}</span>
+      </div>` : "";
+    chaveHtml = `<h2 class="secao-titulo">Chaveamento</h2>
+      <p class="secao-sub">Ganhadores avançam até o campeão. Toque no time que ganhou e confirme.</p>
+      ${rodadasHtml}${campeaoHtml}
+      <div class="linha-botoes">
+        <button class="btn pequeno claro" id="tor-reembaralhar">↻ Embaralhar de novo</button>
+        <button class="btn pequeno perigo" id="tor-apagar-chave">Apagar chaveamento</button>
+      </div>`;
+  }
+
+  tela.innerHTML = `
+    ${faixa("Sorteio do torneio", "Líder e ADM organizam os confrontos", "TORNEIO")}
+    ${pdfsHtml}
+    <div class="cartao">
+      <h2>Importar times</h2>
+      <p class="sub">Coloque os PDFs de inscrições das outras regiões: o site lê os times
+        de cada modalidade de equipe. Modalidades individuais não entram no sorteio.</p>
+      <label class="rotulo" for="tor-pdf-regiao">Região do PDF (se não vier no arquivo)</label>
+      <input class="campo" id="tor-pdf-regiao" placeholder="Ex.: Alhandra" maxlength="80">
+      <div class="torneio-grade">
+        <div><label class="rotulo" for="tor-pdf-modalidade">Modalidade (reserva)</label>
+          <select class="campo" id="tor-pdf-modalidade">${opcoesEquipe}</select></div>
+        <div><label class="rotulo" for="tor-pdf-genero">Gênero (reserva)</label>
+          <select class="campo" id="tor-pdf-genero">
+            <option value="masculino">Masculino</option>
+            <option value="feminino">Feminino</option>
+          </select></div>
+      </div>
+      <button class="btn" id="tor-importar-pdf">+ Importar PDF de outra região</button>
+      <button class="btn claro" id="tor-times-regiao">Usar os times da minha região (${esc(S.perfil.regiaoNome)})</button>
+      <p class="ajuda" id="tor-importar-retorno"></p>
+    </div>
+    ${abasHtml}
+    ${aba ? `
+    <h2 class="secao-titulo">Times de ${esc(aba.modalidade.toLowerCase())} — ${esc(rotuloGenero(aba.genero).toLowerCase())} (${timesAba.length})</h2>
+    <div class="torneio-times">
+      ${timesAba.map(t => `
+        <div class="torneio-chip">
+          <span class="torneio-inicial">${esc((t.nome.trim()[0] || "?").toUpperCase())}</span>
+          <div class="cresce"><strong>${esc(t.nome)}</strong><div class="mini">${esc(t.regiao)}</div></div>
+          <button type="button" class="torneio-remover" data-remover-time="${esc(t.id)}"
+            title="Remover time" aria-label="Remover ${esc(t.nome)}">×</button>
+        </div>`).join("") || `<p class="sub">Nenhum time nesta modalidade ainda.</p>`}
+    </div>
+    <div class="cartao">
+      <h2>Se sobrar 1 time, a liderança escolhe:</h2>
+      <div class="torneio-modo">
+        <button type="button" class="${(!chave || chave.modo !== "repescagem") ? "sel" : ""}" data-modo="folga">✓ Folga</button>
+        <button type="button" class="${chave && chave.modo === "repescagem" ? "sel" : ""}" data-modo="repescagem">Repescagem</button>
+      </div>
+      <p class="ajuda">Folga: um time avança direto. Repescagem: um perdedor volta para fechar o par.
+        Vale para as próximas rodadas ímpares.</p>
+      <button class="btn" id="tor-embaralhar" ${timesAba.length < 2 ? "disabled" : ""}>⇄ Embaralhar times</button>
+      ${timesAba.length < 2 ? `<p class="ajuda">Precisa de pelo menos 2 times para embaralhar.</p>` : ""}
+    </div>
+    ${chaveHtml}` : `
+    <div class="cartao"><p class="sub">Nenhum time importado ainda. Importe um PDF, use os times
+      da sua região ou adicione um time na mão aqui embaixo.</p></div>`}
+    <div class="cartao">
+      <h2>Adicionar time na mão</h2>
+      <label class="rotulo" for="tor-manual-nome">Nome do time</label>
+      <input class="campo" id="tor-manual-nome" placeholder="Ex.: Águias" maxlength="80">
+      <label class="rotulo" for="tor-manual-regiao">Região</label>
+      <input class="campo" id="tor-manual-regiao" placeholder="Ex.: Alhandra" maxlength="80">
+      <div class="torneio-grade">
+        <div><label class="rotulo" for="tor-manual-modalidade">Modalidade</label>
+          <select class="campo" id="tor-manual-modalidade">${opcoesEquipe}</select></div>
+        <div><label class="rotulo" for="tor-manual-genero">Gênero</label>
+          <select class="campo" id="tor-manual-genero">
+            <option value="masculino">Masculino</option>
+            <option value="feminino">Feminino</option>
+          </select></div>
+      </div>
+      <button class="btn claro" id="tor-manual-add">Adicionar time</button>
+    </div>
+    <div class="aviso-torneo">Modalidades individuais não precisam de sorteio:
+      cada um se apresenta por vez.</div>
+    ${estado.times.length ? `<button class="btn perigo" id="tor-limpar">Limpar todo o torneio</button>` : ""}
+    <button class="btn branco" id="tor-voltar">Voltar à administração</button>`;
+
+  const redesenhar = () => {
+    salvarTorneio(estado);
+    const y = window.scrollY;
+    telaTorneio();
+    window.scrollTo(0, y);
+  };
+  const adicionarTimes = (novos, origem) => {
+    let adicionados = 0;
+    for (const t of novos) {
+      if (!t.nome || !t.modalidade || ehModalidadeIndividual(t.modalidade)) continue;
+      const existe = estado.times.some(x =>
+        normalizarBusca(x.nome) === normalizarBusca(t.nome)
+        && normalizarBusca(x.regiao) === normalizarBusca(t.regiao || "")
+        && x.modalidade === t.modalidade && x.genero === t.genero);
+      if (existe) continue;
+      estado.times.push({ id: "t" + Date.now().toString(36) + gerarCodigo(6),
+        nome: t.nome, regiao: t.regiao || "", modalidade: t.modalidade,
+        genero: t.genero === "feminino" ? "feminino" : "masculino", origem });
+      adicionados++;
+    }
+    if (adicionados && !estado.aba && estado.times.length) {
+      const primeiro = estado.times[estado.times.length - adicionados];
+      estado.aba = chaveTorneio(primeiro.modalidade, primeiro.genero);
+    }
+    return adicionados;
+  };
+
+  $("#tor-voltar").onclick = () => voltarSite() || telaAdmin();
+  tela.querySelectorAll("[data-aba]").forEach(b => b.onclick = () => {
+    estado.aba = b.dataset.aba; redesenhar();
+  });
+  tela.querySelectorAll("[data-remover-time]").forEach(b => b.onclick = () => {
+    const time = porId(b.dataset.removerTime);
+    confirmar("Remover " + time.nome + "?",
+      "O time sai do torneio e o chaveamento desta modalidade é apagado.", () => {
+        estado.times = estado.times.filter(t => t.id !== time.id);
+        delete estado.chaves[chaveTorneio(time.modalidade, time.genero)];
+        redesenhar();
+      });
+  });
+  tela.querySelectorAll("[data-modo]").forEach(b => b.onclick = () => {
+    if (!aba) return;
+    const atual = estado.chaves[aba.chave]
+      || { modo: "folga", rodadas: [], campeao: null };
+    atual.modo = b.dataset.modo;
+    estado.chaves[aba.chave] = atual;
+    redesenhar();
+  });
+  const embaralhar = () => {
+    if (!aba || timesAba.length < 2) return;
+    const modo = (estado.chaves[aba.chave] || {}).modo || "folga";
+    const ordem = embaralharLista(timesAba.map(t => t.id));
+    const nova = { modo, rodadas: [montarRodadaTorneio(ordem, modo, []).jogos],
+      campeao: null, embaralhadoEm: Date.now() };
+    avancarChaveTorneio(nova);
+    estado.chaves[aba.chave] = nova;
+    redesenhar();
+    toast("Times embaralhados! Confrontos sorteados.");
+  };
+  const btnEmbaralhar = $("#tor-embaralhar");
+  if (btnEmbaralhar) btnEmbaralhar.onclick = () => {
+    if (chave && chave.rodadas && chave.rodadas.some(r => r.some(j => j.vencedor && !j.folga)))
+      confirmar("Embaralhar de novo?",
+        "O chaveamento atual, com os vencedores já marcados, é apagado.", embaralhar);
+    else embaralhar();
+  };
+  const btnReembaralhar = $("#tor-reembaralhar");
+  if (btnReembaralhar) btnReembaralhar.onclick = () =>
+    confirmar("Embaralhar de novo?",
+      "O chaveamento atual, com os vencedores já marcados, é apagado.", embaralhar);
+  const btnApagarChave = $("#tor-apagar-chave");
+  if (btnApagarChave) btnApagarChave.onclick = () =>
+    confirmar("Apagar o chaveamento?",
+      "Os times ficam; só os confrontos e vencedores desta modalidade somem.", () => {
+        delete estado.chaves[aba.chave]; redesenhar();
+      });
+  tela.querySelectorAll("[data-vencedor]").forEach(b => b.onclick = () => {
+    const [r, j, id] = b.dataset.vencedor.split("|");
+    const rodada = parseInt(r, 10), jogoIdx = parseInt(j, 10);
+    const jogo = estado.chaves[aba.chave].rodadas[rodada][jogoIdx];
+    if (jogo.vencedor === id) { toast(porId(id).nome + " já está marcado como vencedor."); return; }
+    const trocando = !!jogo.vencedor;
+    abrirModal(`
+      <h2>${trocando ? "Corrigir o vencedor?" : "Confirmar vencedor?"}</h2>
+      <p class="sub"><strong>${esc(porId(id).nome)}</strong> (${esc(porId(id).regiao)})
+        venceu ${esc(porId(jogo.a === id ? jogo.b : jogo.a).nome)}?
+        ${trocando ? "As rodadas seguintes são refeitas a partir daqui." : ""}</p>
+      <button class="btn" id="tor-confirmar-vencedor">✓ Confirmar</button>
+      <button class="btn branco" onclick="fecharModal()">↩ Corrigir / voltar</button>`);
+    $("#tor-confirmar-vencedor").onclick = () => {
+      fecharModal();
+      const chaveAtual = estado.chaves[aba.chave];
+      chaveAtual.rodadas = chaveAtual.rodadas.slice(0, rodada + 1);
+      chaveAtual.rodadas[rodada][jogoIdx].vencedor = id;
+      avancarChaveTorneio(chaveAtual);
+      redesenhar();
+      if (chaveAtual.campeao) toast("🏆 Campeão: " + porId(chaveAtual.campeao).nome + "!");
+    };
+  });
+  tela.querySelectorAll("[data-corrigir]").forEach(b => b.onclick = () => {
+    const [r, j] = b.dataset.corrigir.split("|").map(n => parseInt(n, 10));
+    confirmar("Corrigir o vencedor deste jogo?",
+      "O vencedor marcado é desfeito e as rodadas seguintes são refeitas.", () => {
+        const chaveAtual = estado.chaves[aba.chave];
+        chaveAtual.rodadas = chaveAtual.rodadas.slice(0, r + 1);
+        chaveAtual.rodadas[r][j].vencedor = null;
+        chaveAtual.campeao = null;
+        redesenhar();
+      });
+  });
+  $("#tor-importar-pdf").onclick = () => {
+    const input = document.createElement("input");
+    input.type = "file"; input.accept = "application/pdf,.pdf"; input.multiple = true;
+    input.onchange = async () => {
+      const arquivos = [...(input.files || [])];
+      if (!arquivos.length) return;
+      const retorno = $("#tor-importar-retorno");
+      retorno.textContent = "Lendo PDF…";
+      const regiaoManual = $("#tor-pdf-regiao").value.trim();
+      const modalidadeReserva = $("#tor-pdf-modalidade").value;
+      const generoReserva = $("#tor-pdf-genero").value;
+      const resumos = [];
+      for (const arquivo of arquivos) {
+        try {
+          const { estruturado, linhas } = await extrairTextoPdf(arquivo);
+          let achados = estruturado
+            ? estruturado.times
+            : analisarTextoPdfInscricoes(linhas).times;
+          const regiaoPdf = (estruturado && estruturado.regiao)
+            || (achados[0] && achados[0].regiao) || regiaoManual
+            || arquivo.name.replace(/\.pdf$/i, "");
+          achados = achados.map(t => ({
+            nome: t.nome,
+            regiao: t.regiao || regiaoPdf,
+            modalidade: t.modalidade || modalidadeReserva,
+            genero: t.genero || generoReserva,
+          }));
+          const adicionados = adicionarTimes(achados, "pdf");
+          if (achados.length) {
+            estado.pdfs = estado.pdfs.filter(pdf =>
+              !(pdf.nomeArquivo === arquivo.name && pdf.regiao === regiaoPdf));
+            estado.pdfs.push({ nomeArquivo: arquivo.name, regiao: regiaoPdf,
+              qtd: achados.length, quando: Date.now() });
+          }
+          resumos.push(achados.length
+            ? `${arquivo.name}: ${achados.length} ${achados.length === 1 ? "time lido" : "times lidos"} (${adicionados} novo${adicionados === 1 ? "" : "s"}) de ${regiaoPdf}.`
+            : `${arquivo.name}: não achei times de equipe neste PDF. Confira se é o PDF de inscrições ou adicione os times na mão.`);
+        } catch (e) {
+          registrarErro("torneio", "importar PDF: " + (e.message || e));
+          resumos.push(`${arquivo.name}: não consegui ler este PDF.`);
+        }
+      }
+      salvarTorneio(estado);
+      const y = window.scrollY;
+      telaTorneio();
+      window.scrollTo(0, y);
+      const novoRetorno = $("#tor-importar-retorno");
+      if (novoRetorno) novoRetorno.textContent = resumos.join(" ");
+      toast("Importação terminada.");
+    };
+    input.click();
+  };
+  $("#tor-times-regiao").onclick = async ev => {
+    ev.target.disabled = true; ev.target.textContent = "Buscando na central…";
+    try {
+      const docs = await dbList(`regioes/${S.perfil.regiaoId}/times`);
+      const novos = docs
+        .filter(t => t.nomeTime && !ehInscricaoIndividual(t)
+          && !ehModalidadeIndividual(t.modalidade))
+        .map(t => ({ nome: t.nomeTime, regiao: S.perfil.regiaoNome,
+          modalidade: t.modalidade, genero: generoDe(t) }));
+      const adicionados = adicionarTimes(novos, "regiao");
+      redesenhar();
+      toast(novos.length
+        ? `${adicionados} ${adicionados === 1 ? "time novo" : "times novos"} da sua região no torneio.`
+        : "Nenhum time de equipe inscrito na sua região ainda.");
+    } catch (e) {
+      registrarErro("torneio", "times da região: " + (e.code || "") + " " + (e.message || e));
+      ev.target.disabled = false;
+      ev.target.textContent = `Usar os times da minha região (${S.perfil.regiaoNome})`;
+      toast("Não consegui buscar. Confira a internet e o seu acesso.");
+    }
+  };
+  $("#tor-manual-add").onclick = () => {
+    const nome = $("#tor-manual-nome").value.trim();
+    const regiao = $("#tor-manual-regiao").value.trim() || S.perfil.regiaoNome;
+    if (nome.length < 2) { toast("Escreva o nome do time."); return; }
+    const modalidade = $("#tor-manual-modalidade").value;
+    const genero = $("#tor-manual-genero").value;
+    const adicionados = adicionarTimes([{ nome, regiao, modalidade, genero }], "manual");
+    estado.aba = chaveTorneio(modalidade, genero);
+    redesenhar();
+    toast(adicionados ? "Time adicionado!" : "Esse time já está no torneio.");
+  };
+  const btnLimpar = $("#tor-limpar");
+  if (btnLimpar) btnLimpar.onclick = () =>
+    confirmar("Limpar todo o torneio?",
+      "Times, PDFs importados e chaveamentos guardados neste navegador são apagados.", () => {
+        LS.del("torneioV2");
+        telaTorneio();
+      });
 }
 
 /* ---------------- perfil, créditos, topo ---------------- */

@@ -174,7 +174,25 @@
     const totalModalidades = new Set(grupos.map(g => g.nome)).size;
     const doc = new JsPDF({ unit: "mm", format: "a4", orientation: "portrait",
                             compress: true });
-    doc.setProperties({ title: "Inscrições — Esportes FJU", author: "Esportes FJU" });
+    /* v2.0: dados estruturados do torneio nos metadados (só nome do
+       time, modalidade, gênero e região — sem WhatsApp de ninguém),
+       para a importação do sorteio ler os times sem erro. PDFs antigos
+       sem isto continuam lidos pelo texto. */
+    const timesTorneio = grupos.flatMap(g => (g.times || []).map(t => ({
+      nome: t.nomeTime, modalidade: g.nome,
+      genero: g.genero || "masculino", regiao: dados.cidade || "",
+    })));
+    let marcadorTorneio = "";
+    try {
+      const json = JSON.stringify({ regiao: dados.cidade || "", times: timesTorneio });
+      const bytes = new TextEncoder().encode(json);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 32768)
+        bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      marcadorTorneio = "FJU_TORNEIO_V1:" + btoa(bin);
+    } catch (e) { /* sem marcador, a leitura pelo texto continua valendo */ }
+    doc.setProperties({ title: "Inscrições — Esportes FJU", author: "Esportes FJU",
+      keywords: marcadorTorneio });
     fundoPagina(doc);
     let y = TOPO;
 
