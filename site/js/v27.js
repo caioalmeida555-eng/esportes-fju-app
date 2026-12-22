@@ -1,0 +1,2674 @@
+/* Esportes FJU v2.7 (site) — todas as ideias anotadas (IDEIAS.md 1–50,
+   exceto aniversariantes removida e 34/37/38/39 rejeitadas), mais
+   presença, acompanhar torneio ao vivo, placar/súmula e banner completo.
+   Modelo de dados compartilhado com o aplicativo:
+   - regioes/{regiaoId}/v27/estado  {json, atualizadoEm} — só líder/ADM/dono
+     escreve (regra da central); JSON com eventos, resultados, enquete,
+     versiculo, fotoDia, mural, campeoes, galeria, desafio, quiz,
+     quemSouEu, missao, treinos, amistosos, presencas, espera, uniforme,
+     escalacao, sumulas, melhorJogador, torneioData, satisfacao e extras
+     (versiculos, liderWhats, campeaoAtual, medalhasCodigos, tabelaAno).
+   - regioes/{regiaoId}/v27/u_{uid} {json, atualizadoEm} — documento
+     próprio: nome, queroIr, votoEnquete, votoMelhor, palpite, torcida,
+     quizSemana, quizAcertou, quemSemana, missaoSemana, desafioSemana,
+     avaliacao, pontos, figurinhas (só os CÓDIGOS; a imagem é gerada no
+     aparelho), medalhas e extras (espera, muralPendente, ano, palpitePremio).
+     Como a pessoa comum não escreve no "estado", o que ela envia para
+     aprovação (mural, lista de espera) fica no documento dela e o
+     líder/ADM aprova a partir da lista de documentos da região.
+   - torneiosPublicos/{uid} {uid, regiaoId, regiaoNome, estado (JSON
+     canônico do torneio), atualizadoEm} — leitura de quem está logado,
+     para acompanhar ao vivo (atualiza a cada 30 s na tela). */
+(function () {
+  "use strict";
+
+  /* globais do app.js (mesmo escopo global): S, tela, $, esc, toast,
+     abrirModal, fecharModal, confirmar, dbGet, dbSet, dbList, DEMO,
+     demoDB, LS, faixa, telaInicio, escolherImagem, comprimirImagem,
+     normalizarLinkGrupoWhatsApp, whatsappDigitos, rotuloGenero,
+     copiarTextoSite, estadoTorneio, siteParaCanonicoTorneio */
+  const V = {
+    estado: null, meu: null, usuarios: null, usuariosEm: 0,
+    carregando: null, regiaoCarregada: "", timers: [], telaV27: "",
+    torneios: null, torneioSel: "", avisoInscricaoFeito: false,
+  };
+  const DIA = 86400e3;
+
+  /* ---------------- utilidades ---------------- */
+  const regiaoId = () => (S.perfil && S.perfil.regiaoId) || "";
+  const regiaoNome = () => (S.perfil && S.perfil.regiaoNome)
+    || (S.regiao && S.regiao.nome) || "";
+  const uid = () => (S.user && S.user.uid) || "";
+  const meuNome = () => (S.perfil && S.perfil.nomeCompleto) || (V.meu && V.meu.nome) || "";
+  const ehAdmin = () => !!(S.papel || S.ehDono);
+  const novoId = p => (p || "i") + Date.now().toString(36)
+    + Math.random().toString(36).slice(2, 7);
+  const norm = t => String(t || "").trim().toLowerCase().normalize("NFD")
+    .replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ");
+  function semanaAtual(d) {
+    const data = d ? new Date(d) : new Date();
+    const quinta = new Date(Date.UTC(data.getFullYear(), data.getMonth(), data.getDate()));
+    const diaSem = (quinta.getUTCDay() + 6) % 7;
+    quinta.setUTCDate(quinta.getUTCDate() - diaSem + 3);
+    const ano = quinta.getUTCFullYear();
+    const primeira = new Date(Date.UTC(ano, 0, 4));
+    const semana = 1 + Math.round(((quinta - primeira) / DIA
+      - 3 + ((primeira.getUTCDay() + 6) % 7)) / 7);
+    return ano + "-S" + String(semana).padStart(2, "0");
+  }
+  const hojeISO = () => {
+    const d = new Date();
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")
+      + "-" + String(d.getDate()).padStart(2, "0");
+  };
+  function dataBR(iso) {
+    if (!iso) return "";
+    const p = String(iso).slice(0, 10).split("-");
+    return p.length === 3 ? p[2] + "/" + p[1] + "/" + p[0] : String(iso);
+  }
+  function caixaData(iso) {
+    const meses = ["jan", "fev", "mar", "abr", "mai", "jun",
+      "jul", "ago", "set", "out", "nov", "dez"];
+    const p = String(iso || "").slice(0, 10).split("-");
+    if (p.length !== 3) return `<div class="v27-data"><strong>•</strong><span>data</span></div>`;
+    return `<div class="v27-data"><strong>${esc(p[2])}</strong>`
+      + `<span>${meses[Number(p[1]) - 1] || ""}/${esc(p[0].slice(2))}</span></div>`;
+  }
+  function limparTimers() {
+    V.timers.forEach(t => { clearInterval(t); clearTimeout(t); });
+    V.timers = [];
+  }
+  function baixarArquivo(nome, conteudo, tipo) {
+    const blob = conteudo instanceof Blob ? conteudo
+      : new Blob([conteudo], { type: tipo || "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = nome;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  function baixarCanvas(canvas, nome) {
+    if (canvas.toBlob) canvas.toBlob(b => baixarArquivo(nome, b), "image/png");
+    else baixarArquivo(nome, canvas.toDataURL("image/png"));
+  }
+  /* imagem pequena p/ caber no JSON do estado (limite da central) */
+  function imagemPequena(dataUrl, maxDim, qualidade) {
+    return new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => {
+        const esc2 = Math.min(1, (maxDim || 640) / Math.max(img.width, img.height));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.width * esc2));
+        c.height = Math.max(1, Math.round(img.height * esc2));
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL("image/jpeg", qualidade || 0.62));
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
+  /* ---------------- modelo padrão ---------------- */
+  function estadoPadrao() {
+    return {
+      eventos: [], resultados: [], enquete: null, versiculo: null,
+      versiculos: [], fotoDia: null, mural: [], campeoes: [], galeria: [],
+      desafio: null, quiz: null, quemSouEu: null, missao: null,
+      treinos: [], amistosos: [], presencas: {}, espera: [],
+      uniforme: {}, escalacao: {}, sumulas: [], melhorJogador: null,
+      torneioData: "", satisfacao: { media: 0, total: 0 },
+      liderWhats: "", campeaoAtual: "", medalhasCodigos: {},
+      tabelaAno: { ano: new Date().getFullYear() },
+    };
+  }
+  function meuPadrao() {
+    return {
+      nome: meuNome(), queroIr: [], votoEnquete: -1, votoMelhor: "",
+      palpite: "", torcida: 0, quizSemana: "", quizAcertou: false,
+      quemSemana: "", missaoSemana: "", desafioSemana: "", avaliacao: 0,
+      pontos: 0, figurinhas: [], medalhas: [], espera: null,
+      muralPendente: null, ano: new Date().getFullYear(), palpitePremio: "",
+    };
+  }
+  function completar(base, padrao) {
+    const o = (base && typeof base === "object") ? base : {};
+    for (const k of Object.keys(padrao)) if (o[k] === undefined) o[k] = padrao[k];
+    return o;
+  }
+  function lerJsonDoc(doc) {
+    if (!doc) return null;
+    if (typeof doc.json === "string") {
+      try { return JSON.parse(doc.json); } catch (e) { return null; }
+    }
+    if (doc.json && typeof doc.json === "object") return doc.json;
+    return null;
+  }
+
+  /* ---------------- demonstração (?demo): dados de exemplo ---------------- */
+  function semearDemo(id) {
+    const agora = Date.now(), sem = semanaAtual();
+    const emDias = n => new Date(agora + n * DIA).toISOString().slice(0, 10);
+    if (!demoDB[`regioes/${id}/v27/estado`]) {
+      const est = estadoPadrao();
+      est.eventos = [
+        { id: "ev1", titulo: "Amistoso de futsal masculino", data: emDias(2), hora: "19:30", local: "Quadra da igreja", modalidade: "Futsal" },
+        { id: "ev2", titulo: "Encontro esportivo da região", data: emDias(6), hora: "15:00", local: "Ginásio municipal", modalidade: "" },
+      ];
+      est.resultados = [
+        { id: "r1", modalidade: "Futsal", timeA: "Guerreiros da Fé", timeB: "Águias", placarA: 5, placarB: 3, data: emDias(-2) },
+        { id: "r2", modalidade: "Vôlei", timeA: "Estrelas da Fé", timeB: "Leões", placarA: 2, placarB: 1, data: emDias(-1) },
+      ];
+      est.enquete = { pergunta: "Qual modalidade você quer no próximo torneio?",
+        opcoes: ["Futsal", "Vôlei", "Basquete", "Queimada"], ativa: true, ts: agora };
+      est.versiculo = { texto: "Tudo posso naquele que me fortalece.", ref: "Filipenses 4:13" };
+      est.versiculos = [
+        est.versiculo,
+        { texto: "O Senhor é a minha força e o meu escudo.", ref: "Salmos 28:7" },
+        { texto: "Correi de tal maneira que o alcanceis.", ref: "1 Coríntios 9:24" },
+        { texto: "Esforça-te e tem bom ânimo.", ref: "Josué 1:9" },
+      ];
+      est.mural = [{ id: "m1", nome: "Maria Clara Souza", texto: "Sábado foi bênção demais! Quem vai no próximo jogo?", ts: agora - 3600e3 }];
+      est.campeoes = [{ id: "c1", nome: "Guerreiros da Fé", modalidade: "Futsal", regiao: regiaoNome(), ano: new Date().getFullYear(), ts: agora - 20 * DIA }];
+      est.desafio = { titulo: "Desafio da semana", descricao: "Convide um amigo para o treino e poste no mural contando como foi.", semana: sem };
+      est.quiz = { pergunta: "Quem venceu Golias?", opcoes: ["Saul", "Davi", "Sansão", "Josué"], correta: 1, semana: sem };
+      est.quemSouEu = { dica: "Fui lançado na cova dos leões e Deus fechou a boca deles.", opcoes: ["Daniel", "Jonas", "Elias", "Noé"], correta: 0, semana: sem };
+      est.missao = { titulo: "Missão secreta", descricao: "Ajude a arrumar a quadra antes do jogo sem ninguém pedir.", semana: sem };
+      est.treinos = [{ id: "t1", titulo: "Treino de futsal", data: emDias(1), hora: "18:00", local: "Quadra da igreja", modalidade: "Futsal" }];
+      est.amistosos = [{ id: "a1", regiaoAdversaria: "Alhandra", modalidade: "Futsal", data: emDias(9), hora: "16:00", local: "Quadra da igreja", placarA: null, placarB: null }];
+      est.presencas = {
+        "pedro silva": { nome: "Pedro Silva", dias: [emDias(-7), emDias(-2)] },
+        "maria clara": { nome: "Maria Clara", dias: [emDias(-7), emDias(-5), emDias(-2)] },
+      };
+      est.uniforme = { Futsal: { cor1: "#0b6b34", cor2: "#ffd54d", escudo: "GF" } };
+      est.escalacao = { Futsal: ["Pedro Silva (goleiro)", "João Santos", "Lucas Gabriel", "Rafael Lima", "Tiago Alves"] };
+      est.sumulas = [{ id: "s1", modalidade: "Futsal", data: emDias(-2), timeA: "Guerreiros da Fé", timeB: "Águias",
+        placarA: 5, placarB: 3,
+        gols: [{ nome: "João Santos", time: "Guerreiros da Fé", qtd: 3 }, { nome: "Pedro Silva", time: "Guerreiros da Fé", qtd: 2 }, { nome: "Marcos Reis", time: "Águias", qtd: 2 }] }];
+      est.melhorJogador = { rodada: "Rodada 1", candidatos: ["João Santos", "Maria Clara", "Pedro Silva"], ativa: true };
+      est.torneioData = new Date(agora + 12 * DIA).toISOString();
+      est.medalhasCodigos = { "FJU2026": { titulo: "Participou do torneio", pontos: 20 } };
+      demoDB[`regioes/${id}/v27/estado`] = { json: JSON.stringify(est), atualizadoEm: agora };
+    }
+    const usuariosDemo = [
+      ["demo-maria", { nome: "Maria Clara Souza", votoEnquete: 1, votoMelhor: "Maria Clara", torcida: 12, pontos: 180, avaliacao: 5, figurinhas: ["mod:Futsal", "mod:Vôlei"], medalhas: ["Participou do torneio"] }],
+      ["demo-pedro", { nome: "Pedro Silva Santos", votoEnquete: 0, votoMelhor: "João Santos", torcida: 8, pontos: 260, avaliacao: 4, figurinhas: ["mod:Futsal"], medalhas: [] }],
+      ["demo-ana", { nome: "Ana Beatriz Lima", votoEnquete: 0, votoMelhor: "João Santos", torcida: 5, pontos: 90, avaliacao: 5, figurinhas: [], medalhas: [] }],
+    ];
+    for (const [u, dados] of usuariosDemo) {
+      const chave = `regioes/${id}/v27/u_${u}`;
+      if (!demoDB[chave]) {
+        demoDB[chave] = { json: JSON.stringify(completar(dados, meuPadrao())), atualizadoEm: agora };
+      }
+    }
+    if (!demoDB["torneiosPublicos/demo-organizador"]) {
+      const canonico = {
+        times: [
+          { id: "t1", nome: "Guerreiros da Fé", regiao: regiaoNome(), modalidade: "Futsal", genero: "masculino", jogadores: [] },
+          { id: "t2", nome: "Águias", regiao: "Alhandra", modalidade: "Futsal", genero: "masculino", jogadores: [] },
+          { id: "t3", nome: "Leões", regiao: "Pedras de Fogo", modalidade: "Futsal", genero: "masculino", jogadores: [] },
+          { id: "t4", nome: "Estrelas", regiao: regiaoNome(), modalidade: "Futsal", genero: "masculino", jogadores: [] },
+        ],
+        importacoes: [],
+        chaves: { "Futsal|masculino": { modo: "folga", campeao: "", partidas: [
+          { rodada: 1, a: "t1", b: "t2", vencedor: "t1", folga: false, repescagem: false },
+          { rodada: 1, a: "t3", b: "t4", vencedor: "", folga: false, repescagem: false },
+        ] } },
+        criadoEm: agora - DIA, atualizadoEm: agora,
+      };
+      demoDB["torneiosPublicos/demo-organizador"] = {
+        uid: "demo-organizador", regiaoId: id, regiaoNome: regiaoNome(),
+        estado: JSON.stringify(canonico), atualizadoEm: agora,
+      };
+    }
+    const cfg = demoDB["config/app"];
+    if (cfg && Array.isArray(cfg.regioes) && cfg.regioes.length < 2) {
+      cfg.regioes = cfg.regioes.concat([
+        { id: "alhandra", nome: "Alhandra" },
+        { id: "pedras-de-fogo", nome: "Pedras de Fogo" },
+      ]);
+    }
+  }
+
+  /* ---------------- carregar / salvar ---------------- */
+  async function carregar(forcar) {
+    const id = regiaoId();
+    if (!id || !uid()) return false;
+    if (!forcar && V.estado && V.regiaoCarregada === id) return true;
+    if (V.carregando) return V.carregando;
+    V.carregando = (async () => {
+      try {
+        if (DEMO) semearDemo(id);
+        const [docEstado, docMeu] = await Promise.all([
+          dbGet(`regioes/${id}/v27/estado`).catch(() => null),
+          dbGet(`regioes/${id}/v27/u_${uid()}`).catch(() => null),
+        ]);
+        V.estado = completar(lerJsonDoc(docEstado), estadoPadrao());
+        V.meu = completar(lerJsonDoc(docMeu), meuPadrao());
+        if (!V.meu.nome) V.meu.nome = meuNome();
+        V.regiaoCarregada = id;
+        /* tabela de pontos do ano: zera em janeiro, com aviso */
+        const anoAtual = new Date().getFullYear();
+        if (V.meu.ano && V.meu.ano < anoAtual && (V.meu.pontos > 0)) {
+          V.meu.pontos = 0; V.meu.ano = anoAtual;
+          toast("Novo ano: a tabela de pontos zerou para todo mundo. Bora pontuar de novo!");
+          salvarMeu().catch(() => {});
+        } else if (!V.meu.ano) V.meu.ano = anoAtual;
+        /* limpeza com aviso: galeria > 30 dias, campeões > 1 ano */
+        const antesG = V.estado.galeria.length, antesC = V.estado.campeoes.length;
+        V.estado.galeria = V.estado.galeria.filter(f => !f.ts || Date.now() - f.ts < 30 * DIA);
+        V.estado.campeoes = V.estado.campeoes.filter(c => !c.ts || Date.now() - c.ts < 365 * DIA);
+        if ((V.estado.galeria.length < antesG || V.estado.campeoes.length < antesC) && ehAdmin()) {
+          toast("Limpeza automática: fotos da galeria com mais de 30 dias e campeões com mais de 1 ano foram apagados.");
+          salvarEstado().catch(() => {});
+        }
+        /* recado aprovado pelo líder: limpa o pendente do meu documento
+           (o líder não escreve no documento da pessoa) */
+        if (V.meu.muralPendente && (V.estado.mural || []).some(m =>
+            m.texto === V.meu.muralPendente.texto && norm(m.nome) === norm(meuNome()))) {
+          V.meu.muralPendente = null;
+          salvarMeu().catch(() => {});
+          toast("Seu recado foi aprovado e já está no mural! 💬");
+        }
+        LS.set("v27EstadoCache", { regiaoId: id, regiaoNome: regiaoNome(), estado: V.estado, ts: Date.now() });
+        return true;
+      } catch (e) {
+        V.estado = V.estado || estadoPadrao();
+        V.meu = V.meu || meuPadrao();
+        return false;
+      } finally { V.carregando = null; }
+    })();
+    return V.carregando;
+  }
+  async function salvarEstado() {
+    if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return false; }
+    const json = JSON.stringify(V.estado);
+    if (json.length > 880000) {
+      toast("Ficou grande demais para a central. Apague fotos antigas da galeria e tente de novo.");
+      return false;
+    }
+    await dbSet(`regioes/${regiaoId()}/v27/estado`, { json, atualizadoEm: Date.now() });
+    LS.set("v27EstadoCache", { regiaoId: regiaoId(), regiaoNome: regiaoNome(), estado: V.estado, ts: Date.now() });
+    return true;
+  }
+  async function salvarMeu() {
+    if (!uid()) return false;
+    V.meu.nome = meuNome() || V.meu.nome;
+    await dbSet(`regioes/${regiaoId()}/v27/u_${uid()}`,
+      { json: JSON.stringify(V.meu), atualizadoEm: Date.now() });
+    if (V.usuarios) {
+      const i = V.usuarios.findIndex(u => u.uid === uid());
+      if (i >= 0) V.usuarios[i].dados = JSON.parse(JSON.stringify(V.meu));
+    }
+    return true;
+  }
+  /* documentos de todas as pessoas da região (votos, pontos, aprovações).
+     Cache de 2 min para não pesar na central gratuita. */
+  async function carregarUsuarios(forcar) {
+    if (!forcar && V.usuarios && Date.now() - V.usuariosEm < 120000) return V.usuarios;
+    try {
+      const docs = await dbList(`regioes/${regiaoId()}/v27`);
+      V.usuarios = docs.filter(d => d._id && d._id.startsWith("u_"))
+        .map(d => ({ uid: d._id.slice(2), dados: completar(lerJsonDoc(d), meuPadrao()) }));
+      if (uid() && !V.usuarios.some(u => u.uid === uid()) && V.meu) {
+        V.usuarios.push({ uid: uid(), dados: V.meu });
+      }
+      V.usuariosEm = Date.now();
+    } catch (e) { V.usuarios = V.usuarios || []; }
+    return V.usuarios;
+  }
+
+  /* ---------------- pontos, nível, figurinhas, medalhas ---------------- */
+  function nivelDe(pontos) {
+    if (pontos >= 300) return { nome: "Ouro", classe: "v27-nivel-ouro", falta: 0 };
+    if (pontos >= 100) return { nome: "Prata", classe: "v27-nivel-prata", falta: 300 - pontos, proximo: "Ouro" };
+    return { nome: "Bronze", classe: "v27-nivel-bronze", falta: 100 - pontos, proximo: "Prata" };
+  }
+  function raridadeDe(codigo) {
+    if (codigo.startsWith("camp:") || codigo.startsWith("esp:dourada")) return "dourada";
+    if (codigo.startsWith("esp:") || codigo.startsWith("jogador:")) return "rara";
+    return "comum";
+  }
+  function tituloFigurinha(codigo) {
+    if (codigo.startsWith("mod:")) return codigo.slice(4);
+    if (codigo.startsWith("jogador:")) return codigo.slice(8);
+    if (codigo.startsWith("camp:")) {
+      const c = (V.estado.campeoes || []).find(x => "camp:" + x.id === codigo);
+      return c ? "Campeão: " + c.nome : "Figurinha de campeão";
+    }
+    const nomes = {
+      "esp:quiz": "Quiz bíblico", "esp:quem": "Quem sou eu?",
+      "esp:desafio": "Desafio da semana", "esp:missao": "Missão secreta",
+      "esp:dourada-palpite": "Palpite certeiro",
+    };
+    const base = codigo.replace(/-\d{4}-S\d{2}$/, "");
+    return nomes[base] || "Figurinha especial";
+  }
+  function ganharFigurinha(codigo) {
+    if (!V.meu.figurinhas.includes(codigo)) {
+      V.meu.figurinhas.push(codigo);
+      return true;
+    }
+    return false;
+  }
+  /* prêmio de atividade: pontos + figurinha especial da semana e,
+     se ainda faltar, uma de modalidade que a pessoa não tem */
+  async function premiar(pontos, codigoEspecial, mensagem) {
+    V.meu.pontos = (V.meu.pontos || 0) + pontos;
+    const novas = [];
+    if (codigoEspecial && ganharFigurinha(codigoEspecial)) novas.push(codigoEspecial);
+    const faltam = (window.MODALIDADES || []).map(m => "mod:" + m.nome)
+      .filter(c => !V.meu.figurinhas.includes(c));
+    if (faltam.length && Math.random() < 0.7) {
+      const sorteada = faltam[Math.floor(Math.random() * faltam.length)];
+      if (ganharFigurinha(sorteada)) novas.push(sorteada);
+    }
+    await salvarMeu();
+    toast((mensagem || "Parabéns!") + " +" + pontos + " pontos"
+      + (novas.length ? " e figurinha nova no álbum: "
+        + novas.map(tituloFigurinha).join(", ") + "!" : "!"));
+  }
+
+  /* ---------------- formulário genérico (modal) ---------------- */
+  function formV27(titulo, campos, aoSalvar) {
+    abrirModal(`<h2>${esc(titulo)}</h2>` + campos.map(c => {
+      const valor = c.valor === undefined || c.valor === null ? "" : c.valor;
+      if (c.tipo === "select") {
+        return `<label class="rotulo">${esc(c.rotulo)}</label>
+          <select class="campo" id="v27f-${c.id}">${(c.opcoes || []).map(o =>
+            `<option value="${esc(o)}" ${String(o) === String(valor) ? "selected" : ""}>${esc(o) || "—"}</option>`).join("")}</select>`;
+      }
+      if (c.tipo === "textarea") {
+        return `<label class="rotulo">${esc(c.rotulo)}</label>
+          <textarea class="campo" id="v27f-${c.id}" rows="${c.linhas || 3}"
+            placeholder="${esc(c.placeholder || "")}">${esc(valor)}</textarea>`;
+      }
+      return `<label class="rotulo">${esc(c.rotulo)}</label>
+        <input class="campo" id="v27f-${c.id}" type="${c.tipo || "text"}"
+          value="${esc(valor)}" placeholder="${esc(c.placeholder || "")}">`;
+    }).join("")
+      + `<button class="btn" id="v27f-salvar">Salvar</button>
+         <button class="btn branco" id="v27f-cancelar">Cancelar</button>`);
+    $("#v27f-cancelar").onclick = fecharModal;
+    $("#v27f-salvar").onclick = async () => {
+      const valores = {};
+      for (const c of campos) {
+        const el = $("#v27f-" + c.id);
+        valores[c.id] = c.tipo === "number" ? Number(el.value) || 0 : el.value.trim();
+      }
+      fecharModal();
+      await aoSalvar(valores);
+    };
+  }
+  function confirmarExcluir(oque, aoConfirmar) {
+    if (typeof confirmar === "function") {
+      confirmar("Excluir " + oque + "?", "Isso apaga para todo mundo da região.", aoConfirmar);
+    } else if (window.confirm("Excluir " + oque + "?")) aoConfirmar();
+  }
+  const botoesAdminItem = (acaoEditar, acaoExcluir, id) => ehAdmin()
+    ? `<div class="v27-linha-acoes">
+         <button class="btn pequeno claro" data-v27="${acaoEditar}" data-id="${esc(id)}">Editar</button>
+         <button class="btn pequeno perigo" data-v27="${acaoExcluir}" data-id="${esc(id)}">Excluir</button>
+       </div>` : "";
+  const botaoNovoAdmin = (acao, rotulo) => ehAdmin()
+    ? `<button class="btn" data-v27="${acao}">＋ ${esc(rotulo)}</button>` : "";
+  /* liga botões data-v27="acao" da tela atual */
+  function ligarAcoes(acoes) {
+    tela.querySelectorAll("[data-v27]").forEach(b => {
+      b.onclick = ev => {
+        const fn = acoes[b.dataset.v27];
+        if (fn) fn(b.dataset.id || "", b, ev);
+      };
+    });
+  }
+  function cabecalho(titulo, sub, selo) {
+    return `<div class="faixa"><button type="button" class="seta-voltar"
+      aria-label="Voltar" title="Voltar" onclick="V27.voltar()">←</button>
+      <div class="cresce"><h2>${esc(titulo)}</h2><p>${esc(sub)}</p></div>
+      ${selo ? `<span class="selo">${esc(selo)}</span>` : ""}</div>`;
+  }
+  function abrirTela(nome, html) {
+    limparTimers();
+    V.telaV27 = nome;
+    S.telaAtual = "v27";
+    if (typeof mostrarTopo === "function") mostrarTopo(true);
+    tela.innerHTML = html;
+    window.scrollTo(0, 0);
+  }
+  const carregandoHtml = titulo => cabecalho(titulo, "Carregando…")
+    + `<div class="cartao"><p class="sub">Buscando as novidades da região…</p></div>`;
+
+  /* ---------------- QR Code embutido (sem biblioteca externa) ----------------
+     Gerador pequeno: modo byte, correção M, versões 1–6 (cabe o link do
+     site com a região). Máscara fixa 0 — qualquer máscara é válida desde
+     que a informação de formato combine, e ela é calculada aqui. */
+  const QR_TABELA_M = [ /* [totalCodewords, ecPorBloco, blocos, centrosAlinhamento, bitsResto] */
+    null,
+    [26, 10, 1, [], 0], [44, 16, 1, [6, 18], 7], [70, 26, 1, [6, 22], 7],
+    [100, 18, 2, [6, 26], 7], [134, 24, 2, [6, 30], 7], [172, 16, 4, [6, 34], 7],
+  ];
+  function qrMatriz(texto) {
+    const bytes = [...new TextEncoder().encode(texto)];
+    let versao = 0;
+    for (let v = 1; v <= 6; v++) {
+      const [total, ec, blocos] = QR_TABELA_M[v];
+      if (bytes.length + 2 <= total - ec * blocos) { versao = v; break; }
+    }
+    if (!versao) return null;
+    const [total, ecPorBloco, nBlocos, centros, bitsResto] = QR_TABELA_M[versao];
+    const dadosTotal = total - ecPorBloco * nBlocos;
+    /* fluxo de bits: modo 0100 + tamanho (8 bits) + bytes + terminador */
+    const bits = [];
+    const empurrar = (valor, n) => { for (let i = n - 1; i >= 0; i--) bits.push((valor >> i) & 1); };
+    empurrar(0b0100, 4); empurrar(bytes.length, 8);
+    bytes.forEach(b => empurrar(b, 8));
+    empurrar(0, Math.min(4, dadosTotal * 8 - bits.length));
+    while (bits.length % 8) bits.push(0);
+    const dados = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      dados.push(bits.slice(i, i + 8).reduce((a, b) => (a << 1) | b, 0));
+    }
+    for (let i = 0; dados.length < dadosTotal; i++) dados.push(i % 2 ? 0x11 : 0xec);
+    /* Reed–Solomon em GF(256) com polinômio 0x11d */
+    const exp = new Array(512), log = new Array(256);
+    for (let i = 0, x = 1; i < 255; i++) {
+      exp[i] = x; log[x] = i;
+      x <<= 1; if (x & 0x100) x ^= 0x11d;
+    }
+    for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
+    const mul = (a, b) => (a && b) ? exp[log[a] + log[b]] : 0;
+    let gerador = [1];
+    for (let i = 0; i < ecPorBloco; i++) {
+      const novo = new Array(gerador.length + 1).fill(0);
+      gerador.forEach((coef, j) => {
+        novo[j] ^= coef;
+        novo[j + 1] ^= mul(coef, exp[i]);
+      });
+      gerador = novo;
+    }
+    const restoEC = bloco => {
+      const r = bloco.concat(new Array(ecPorBloco).fill(0));
+      for (let i = 0; i < bloco.length; i++) {
+        const coef = r[i];
+        if (coef) gerador.forEach((g, j) => { r[i + j] ^= mul(g, coef); });
+      }
+      return r.slice(bloco.length);
+    };
+    const porBloco = dadosTotal / nBlocos;
+    const blocosDados = [], blocosEC = [];
+    for (let b = 0; b < nBlocos; b++) {
+      const bloco = dados.slice(b * porBloco, (b + 1) * porBloco);
+      blocosDados.push(bloco); blocosEC.push(restoEC(bloco));
+    }
+    const final = [];
+    for (let i = 0; i < porBloco; i++) blocosDados.forEach(b => final.push(b[i]));
+    for (let i = 0; i < ecPorBloco; i++) blocosEC.forEach(b => final.push(b[i]));
+    const bitsFinais = [];
+    final.forEach(b => { for (let i = 7; i >= 0; i--) bitsFinais.push((b >> i) & 1); });
+    for (let i = 0; i < bitsResto; i++) bitsFinais.push(0);
+    /* matriz */
+    const n = versao * 4 + 17;
+    const mod = Array.from({ length: n }, () => new Array(n).fill(null));
+    const por = (x, y, v) => { if (x >= 0 && x < n && y >= 0 && y < n) mod[y][x] = v; };
+    const buscador = (x0, y0) => {
+      for (let dy = -1; dy <= 7; dy++) for (let dx = -1; dx <= 7; dx++) {
+        const dentro = dx >= 0 && dx <= 6 && dy >= 0 && dy <= 6;
+        const preto = dentro && (dx === 0 || dx === 6 || dy === 0 || dy === 6
+          || (dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4));
+        por(x0 + dx, y0 + dy, preto ? 1 : 0);
+      }
+    };
+    buscador(0, 0); buscador(n - 7, 0); buscador(0, n - 7);
+    for (let i = 8; i < n - 8; i++) { por(i, 6, i % 2 ? 0 : 1); por(6, i, i % 2 ? 0 : 1); }
+    for (const cy of centros) for (const cx of centros) {
+      if ((cx === 6 && cy === 6) || (cx === 6 && cy === n - 7) || (cx === n - 7 && cy === 6)) continue;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        por(cx + dx, cy + dy, (Math.max(Math.abs(dx), Math.abs(dy)) !== 1) ? 1 : 0);
+      }
+    }
+    por(8, n - 8, 1); /* módulo escuro */
+    /* reserva da informação de formato */
+    const reservaFormato = [];
+    for (let i = 0; i <= 8; i++) { reservaFormato.push([8, i], [i, 8]); }
+    for (let i = 0; i < 8; i++) reservaFormato.push([n - 1 - i, 8], [8, n - 1 - i]);
+    reservaFormato.forEach(([x, y]) => { if (mod[y] && mod[y][x] === null) mod[y][x] = 0; });
+    /* dados em zigue-zague, máscara 0: (linha+coluna) par inverte */
+    let idx = 0, subindo = true;
+    for (let col = n - 1; col > 0; col -= 2) {
+      if (col === 6) col = 5;
+      for (let passo = 0; passo < n; passo++) {
+        const linha = subindo ? n - 1 - passo : passo;
+        for (const c of [col, col - 1]) {
+          if (mod[linha][c] === null) {
+            let bit = idx < bitsFinais.length ? bitsFinais[idx++] : 0;
+            if ((linha + c) % 2 === 0) bit ^= 1;
+            mod[linha][c] = bit;
+          }
+        }
+      }
+      subindo = !subindo;
+    }
+    /* formato: ECC M = 00, máscara 000 -> BCH(15,5) + máscara 0x5412 */
+    const dadosFormato = 0b00000;
+    let resto = dadosFormato;
+    for (let i = 0; i < 10; i++) resto = (resto << 1) ^ (((resto >> 9) & 1) ? 0x537 : 0);
+    const formato = ((dadosFormato << 10) | (resto & 0x3ff)) ^ 0x5412;
+    const bitF = i => (formato >> i) & 1;
+    const posicoes1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],
+      [7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+    posicoes1.forEach(([x, y], i) => { mod[y][x] = bitF(i); });
+    for (let i = 0; i < 8; i++) mod[8][n - 1 - i] = bitF(i);
+    for (let i = 8; i < 15; i++) mod[n - 15 + i][8] = bitF(i);
+    mod[n - 8][8] = 1;
+    return mod;
+  }
+  function qrCanvas(texto, tamanho) {
+    const mod = qrMatriz(texto);
+    if (!mod) return null;
+    const n = mod.length, margem = 4, celula = Math.floor((tamanho || 520) / (n + margem * 2));
+    const lado = celula * (n + margem * 2);
+    const c = document.createElement("canvas");
+    c.width = lado; c.height = lado;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, lado, lado);
+    ctx.fillStyle = "#0b2e1a";
+    mod.forEach((linha, y) => linha.forEach((v, x) => {
+      if (v) ctx.fillRect((x + margem) * celula, (y + margem) * celula, celula, celula);
+    }));
+    return c;
+  }
+
+  /* ---------------- arte em canvas (gerada no aparelho) ---------------- */
+  function fundoGradiente(ctx, w, h, cores) {
+    const g = ctx.createLinearGradient(0, 0, w, h);
+    cores.forEach((cor, i) => g.addColorStop(i / (cores.length - 1), cor));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    const brilho = ctx.createLinearGradient(0, 0, w, h);
+    brilho.addColorStop(0.3, "rgba(255,255,255,0)");
+    brilho.addColorStop(0.46, "rgba(255,255,255,.5)");
+    brilho.addColorStop(0.54, "rgba(150,220,255,.4)");
+    brilho.addColorStop(0.62, "rgba(255,180,240,.35)");
+    brilho.addColorStop(0.75, "rgba(255,255,255,0)");
+    ctx.fillStyle = brilho; ctx.fillRect(0, 0, w, h);
+  }
+  function textoCentrado(ctx, texto, x, y, fonte, cor, maxLarg) {
+    ctx.font = fonte; ctx.fillStyle = cor; ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    let t = String(texto || "");
+    if (maxLarg) while (ctx.measureText(t).width > maxLarg && t.length > 3) t = t.slice(0, -2);
+    ctx.fillText(t, x, y);
+  }
+  function canvasFigurinha(codigo) {
+    const raridade = raridadeDe(codigo);
+    const cores = raridade === "dourada" ? ["#8a5a00", "#f5b301", "#ffe082", "#c9930a"]
+      : raridade === "rara" ? ["#5e35b1", "#1e88e5", "#00acc1"]
+      : ["#0b6b34", "#2e9e5b", "#07502a"];
+    const c = document.createElement("canvas");
+    c.width = 600; c.height = 840;
+    const ctx = c.getContext("2d");
+    fundoGradiente(ctx, 600, 840, cores);
+    ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 10;
+    ctx.strokeRect(22, 22, 556, 796);
+    const escuro = raridade === "dourada";
+    const corTexto = escuro ? "#4a3800" : "#ffffff";
+    textoCentrado(ctx, "ESPORTES FJU", 300, 86, "900 40px system-ui,sans-serif", corTexto, 520);
+    textoCentrado(ctx, "🛡️", 300, 330, "230px system-ui,sans-serif", corTexto);
+    textoCentrado(ctx, tituloFigurinha(codigo), 300, 560, "900 54px system-ui,sans-serif", corTexto, 520);
+    textoCentrado(ctx, regiaoNome(), 300, 630, "600 34px system-ui,sans-serif", corTexto, 520);
+    textoCentrado(ctx, raridade.toUpperCase(), 300, 712, "900 40px system-ui,sans-serif", corTexto);
+    textoCentrado(ctx, codigo, 300, 778, "500 24px system-ui,sans-serif", corTexto, 520);
+    return c;
+  }
+  function canvasCertificado(nome, modalidade, data) {
+    const c = document.createElement("canvas");
+    c.width = 1200; c.height = 850;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fffdf4"; ctx.fillRect(0, 0, 1200, 850);
+    ctx.strokeStyle = "#c9930a"; ctx.lineWidth = 14; ctx.strokeRect(30, 30, 1140, 790);
+    ctx.strokeStyle = "#0b6b34"; ctx.lineWidth = 4; ctx.strokeRect(58, 58, 1084, 734);
+    textoCentrado(ctx, "🏆", 600, 170, "120px system-ui,sans-serif", "#c9930a");
+    textoCentrado(ctx, "CERTIFICADO DE CAMPEÃO", 600, 300, "900 62px Georgia,serif", "#07502a", 1050);
+    textoCentrado(ctx, "Esportes FJU — " + regiaoNome(), 600, 362, "600 34px system-ui,sans-serif", "#5b6b60", 1050);
+    textoCentrado(ctx, nome, 600, 480, "900 76px Georgia,serif", "#123524", 1050);
+    textoCentrado(ctx, "Campeão(ã) de " + (modalidade || "Esportes FJU"), 600, 575,
+      "600 42px system-ui,sans-serif", "#0b6b34", 1050);
+    textoCentrado(ctx, dataBR(data || hojeISO()), 600, 680, "500 34px system-ui,sans-serif", "#5b6b60");
+    textoCentrado(ctx, "Parabéns pela conquista!", 600, 745, "italic 600 34px Georgia,serif", "#c9930a");
+    return c;
+  }
+  function canvasCartaJogador(nome, modalidade) {
+    const nivel = nivelDe(V.meu ? V.meu.pontos || 0 : 0);
+    const c = document.createElement("canvas");
+    c.width = 700; c.height = 1000;
+    const ctx = c.getContext("2d");
+    const cores = nivel.nome === "Ouro" ? ["#8a5a00", "#f5b301", "#ffe082", "#c9930a"]
+      : nivel.nome === "Prata" ? ["#5d6d7a", "#aebbc4", "#e6edf2", "#8d9aa5"]
+      : ["#6e3f16", "#a05c2c", "#e0a266", "#cd7f32"];
+    fundoGradiente(ctx, 700, 1000, cores);
+    ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 10;
+    ctx.strokeRect(24, 24, 652, 952);
+    const cor = nivel.nome === "Bronze" ? "#ffffff" : "#33270a";
+    textoCentrado(ctx, "CARTA DO JOGADOR", 350, 92, "900 42px system-ui,sans-serif", cor, 600);
+    textoCentrado(ctx, "⭐", 350, 320, "240px system-ui,sans-serif", cor);
+    textoCentrado(ctx, nome, 350, 540, "900 56px system-ui,sans-serif", cor, 610);
+    textoCentrado(ctx, modalidade || "Esportes FJU", 350, 612, "700 38px system-ui,sans-serif", cor, 610);
+    textoCentrado(ctx, regiaoNome(), 350, 668, "600 32px system-ui,sans-serif", cor, 610);
+    textoCentrado(ctx, "Nível " + nivel.nome + " • " + (V.meu ? V.meu.pontos || 0 : 0) + " pontos",
+      350, 780, "900 42px system-ui,sans-serif", cor, 610);
+    textoCentrado(ctx, (V.meu ? V.meu.figurinhas.length : 0) + " figurinhas • "
+      + (V.meu ? V.meu.medalhas.length : 0) + " medalhas",
+      350, 848, "600 32px system-ui,sans-serif", cor, 610);
+    textoCentrado(ctx, "ESPORTES FJU", 350, 930, "900 34px system-ui,sans-serif", cor);
+    return c;
+  }
+
+  /* ---------------- modo escuro + visitante na entrada ---------------- */
+  function aplicarEscuro() {
+    const escuro = LS.get("v27Escuro", false);
+    document.documentElement.classList.toggle("v27-escuro", !!escuro);
+    let btn = document.querySelector("#v27-btn-escuro");
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.id = "v27-btn-escuro";
+      btn.className = "v27-toggle-escuro";
+      btn.type = "button";
+      btn.onclick = () => {
+        LS.set("v27Escuro", !LS.get("v27Escuro", false));
+        aplicarEscuro();
+        toast(LS.get("v27Escuro", false) ? "Modo escuro ligado 🌙" : "Modo claro ligado ☀️");
+      };
+      document.body.appendChild(btn);
+    }
+    btn.textContent = escuro ? "☀️" : "🌙";
+    btn.title = escuro ? "Modo claro" : "Modo escuro";
+    btn.setAttribute("aria-label", btn.title);
+  }
+  /* botão "Entrar como visitante" na tela de entrada (sem login) */
+  function vigiarEntrada() {
+    const inserir = () => {
+      if (!document.querySelector(".entrada-titulo")) return;
+      if (document.querySelector("#v27-visitante-btn")) return;
+      const cartao = tela.querySelector(".cartao");
+      if (!cartao) return;
+      const btn = document.createElement("button");
+      btn.id = "v27-visitante-btn";
+      btn.className = "btn branco";
+      btn.type = "button";
+      btn.textContent = "👀 Entrar como visitante (só olhar)";
+      btn.onclick = () => telaVisitante();
+      cartao.appendChild(btn);
+      const ajuda = document.createElement("p");
+      ajuda.className = "ajuda";
+      ajuda.textContent = "Visitante vê eventos, resultados e o versículo sem fazer login. Para se inscrever e participar, entre com o Google.";
+      cartao.appendChild(ajuda);
+    };
+    new MutationObserver(inserir).observe(tela, { childList: true });
+    inserir();
+  }
+
+  /* ---------------- banner: toque abre completo, altura ajustável ---------------- */
+  function ligarBanner() {
+    const ajustado = LS.get("v27BannerAjustado", false);
+    tela.classList.toggle("v27-banner-ajustado", !!ajustado);
+    const banner = tela.querySelector(".banner, .banner-pilha");
+    if (!banner || tela.querySelector(".v27-banner-controles")) return;
+    tela.querySelectorAll(".banner img, .banner-carta img").forEach(img => {
+      img.title = "Toque para ver a imagem completa";
+      img.addEventListener("click", () => {
+        abrirModal(`<h2>Banner do evento</h2>
+          <img class="v27-img-completa" src="${img.src}" alt="Banner completo">
+          <button class="btn" onclick="fecharModal()">Fechar</button>`);
+      });
+    });
+    const controles = document.createElement("div");
+    controles.className = "v27-banner-controles";
+    controles.innerHTML = `<button type="button" id="v27-banner-altura">${
+      ajustado ? "🖼️ Banner: altura ajustada" : "🖼️ Banner: imagem completa"}</button>`;
+    banner.after(controles);
+    controles.querySelector("#v27-banner-altura").onclick = () => {
+      LS.set("v27BannerAjustado", !LS.get("v27BannerAjustado", false));
+      tela.classList.toggle("v27-banner-ajustado", LS.get("v27BannerAjustado", false));
+      controles.querySelector("#v27-banner-altura").textContent =
+        LS.get("v27BannerAjustado", false)
+          ? "🖼️ Banner: altura ajustada" : "🖼️ Banner: imagem completa";
+    };
+  }
+
+  /* ---------------- avisos: inscrição nova (admin) e lembrete de jogo ---------------- */
+  function notificar(titulo, texto) {
+    toast(titulo + " — " + texto);
+    try {
+      if ("Notification" in window && Notification.permission === "granted") {
+        new Notification(titulo, { body: texto, icon: "icons/icon-192.png" });
+      }
+    } catch (e) { /* sem permissão: fica só o toast */ }
+  }
+  async function conferirAvisos() {
+    /* lembrete: evento/treino "quero ir" amanhã */
+    const amanha = new Date(Date.now() + DIA).toISOString().slice(0, 10);
+    const itens = (V.estado.eventos || []).concat(V.estado.treinos || []);
+    for (const ev of itens) {
+      if (ev.data === amanha && (V.meu.queroIr || []).includes(ev.id)) {
+        const chave = "v27Lembrete_" + ev.id + "_" + ev.data;
+        if (!LS.get(chave, false)) {
+          LS.set(chave, true);
+          notificar("Lembrete de jogo ⚽", "Amanhã tem " + ev.titulo
+            + (ev.hora ? " às " + ev.hora : "") + (ev.local ? " — " + ev.local : "") + ".");
+        }
+      }
+    }
+    /* inscrição nova para líder/ADM: compara a contagem de times */
+    if (ehAdmin() && !V.avisoInscricaoFeito) {
+      V.avisoInscricaoFeito = true;
+      try {
+        const times = await dbList(`regioes/${regiaoId()}/times`);
+        const totalPessoas = times.reduce((soma, t) => soma + 1
+          + (Array.isArray(t.jogadores) ? t.jogadores.length : 0), 0);
+        const antes = LS.get("v27InscricoesVistas_" + regiaoId(), null);
+        if (antes !== null && totalPessoas > antes) {
+          notificar("Inscrição nova! 🎉",
+            (totalPessoas - antes) + " pessoa(s) nova(s) se inscreveram na região (total: "
+            + totalPessoas + "). Veja em Administração → Inscrições.");
+        }
+        LS.set("v27InscricoesVistas_" + regiaoId(), totalPessoas);
+      } catch (e) { /* sem internet: confere na próxima abertura */ }
+    }
+  }
+
+  /* ---------------- home: hub Novidades + seções ---------------- */
+  const ATALHOS = [
+    ["eventos", "📅", "Eventos e treinos"], ["resultados", "⚽", "Resultados"],
+    ["votacoes", "🗳️", "Enquete e votação"], ["mural", "💬", "Mural e fotos"],
+    ["presenca", "✅", "Presença"], ["diversao", "🎮", "Quiz e desafios"],
+    ["album", "🃏", "Álbum de figurinhas"], ["perfil", "⭐", "Meu perfil"],
+    ["torneio", "🏆", "Torneio ao vivo"], ["time", "👕", "Uniforme e escalação"],
+    ["regioes", "🗺️", "Regiões e convite"], ["admin", "🛠️", "Área v2.7 do líder"],
+  ];
+  function gradeAtalhos(clara) {
+    return `<div class="v27-grade${clara ? " v27-grade-clara" : ""}">`
+      + ATALHOS.filter(([nome]) => nome !== "admin" || ehAdmin())
+        .map(([nome, icone, rotulo]) =>
+          `<button type="button" class="v27-atalho" data-v27-ir="${nome}">
+             <span class="icone">${icone}</span><strong>${esc(rotulo)}</strong></button>`).join("")
+      + `</div>`;
+  }
+  function ligarAtalhos(raiz) {
+    (raiz || tela).querySelectorAll("[data-v27-ir]").forEach(b => {
+      b.onclick = () => abrir(b.dataset.v27Ir);
+    });
+  }
+  function htmlContagem() {
+    if (!V.estado.torneioData) return "";
+    const alvo = new Date(V.estado.torneioData).getTime();
+    if (!alvo || alvo < Date.now() - DIA) return "";
+    return `<div class="cartao v27-contagem">
+      <h2>🏆 Contagem regressiva pro torneio</h2>
+      <div class="relogio" id="v27-relogio">
+        <div><strong data-u="d">–</strong><span>dias</span></div>
+        <div><strong data-u="h">–</strong><span>horas</span></div>
+        <div><strong data-u="m">–</strong><span>min</span></div>
+        <div><strong data-u="s">–</strong><span>seg</span></div>
+      </div>
+      <p class="sub">${esc(new Date(alvo).toLocaleString("pt-BR"))}</p></div>`;
+  }
+  function ligarContagem() {
+    const caixa = tela.querySelector("#v27-relogio");
+    if (!caixa || !V.estado.torneioData) return;
+    const alvo = new Date(V.estado.torneioData).getTime();
+    const tick = () => {
+      if (!document.body.contains(caixa)) return;
+      let falta = Math.max(0, alvo - Date.now());
+      const d = Math.floor(falta / DIA); falta -= d * DIA;
+      const h = Math.floor(falta / 3600e3); falta -= h * 3600e3;
+      const m = Math.floor(falta / 60e3);
+      const s = Math.floor((falta - m * 60e3) / 1000);
+      caixa.querySelector('[data-u="d"]').textContent = d;
+      caixa.querySelector('[data-u="h"]').textContent = String(h).padStart(2, "0");
+      caixa.querySelector('[data-u="m"]').textContent = String(m).padStart(2, "0");
+      caixa.querySelector('[data-u="s"]').textContent = String(s).padStart(2, "0");
+    };
+    tick();
+    V.timers.push(setInterval(tick, 1000));
+  }
+  function htmlVersiculo() {
+    const v = V.estado.versiculo;
+    if (!v || !v.texto) return "";
+    return `<div class="v27-versiculo"><div style="font-size:26px">📖</div>
+      <p class="texto">“${esc(v.texto)}”</p>
+      ${v.ref ? `<p class="ref">${esc(v.ref)}</p>` : ""}
+      <button type="button" class="btn pequeno claro" data-v27-ir="diversao"
+        style="margin-top:10px">🎡 Roleta de versículos</button></div>`;
+  }
+  function htmlFotoDia() {
+    const f = V.estado.fotoDia;
+    if (!f || !f.img) return "";
+    return `<div class="cartao v27-foto-dia"><h2>📸 Foto do dia</h2>
+      <img src="${f.img}" alt="Foto do dia">
+      ${f.legenda ? `<p class="sub" style="margin-top:8px">${esc(f.legenda)}</p>` : ""}</div>`;
+  }
+  function itemEventoHtml(ev, tipo) {
+    const quero = (V.meu.queroIr || []).includes(ev.id);
+    const titulo = tipo === "amistoso"
+      ? "Amistoso contra " + (ev.regiaoAdversaria || "outra região") : ev.titulo;
+    return `<div class="v27-item">${caixaData(ev.data)}
+      <div class="cresce"><strong>${esc(titulo)}</strong>
+        <div class="mini">${esc([ev.modalidade, ev.hora, ev.local].filter(Boolean).join(" • "))}</div>
+        ${tipo === "treino" ? `<div class="mini">🏃 Treino — convite aberto</div>` : ""}
+        ${tipo === "amistoso" && ev.placarA !== null && ev.placarA !== undefined
+          ? `<div class="mini">Placar: ${esc(ev.placarA)} x ${esc(ev.placarB)}</div>` : ""}
+      </div>
+      <button type="button" class="btn pequeno ${quero ? "" : "claro"}"
+        data-v27-quero="${esc(ev.id)}">${quero ? "✅ Vou!" : "Quero ir"}</button></div>`;
+  }
+  function ligarQueroIr(raiz, aoMudar) {
+    (raiz || tela).querySelectorAll("[data-v27-quero]").forEach(b => {
+      b.onclick = async () => {
+        const id = b.dataset.v27Quero;
+        V.meu.queroIr = V.meu.queroIr || [];
+        const i = V.meu.queroIr.indexOf(id);
+        if (i >= 0) V.meu.queroIr.splice(i, 1); else V.meu.queroIr.push(id);
+        await salvarMeu();
+        toast(i >= 0 ? "Removido da sua lista." : "Beleza! Você marcou que vai. 🎉");
+        if (aoMudar) aoMudar();
+        else montarHome(true);
+      };
+    });
+  }
+  function htmlEventosHome() {
+    const hoje = hojeISO();
+    const proximos = (V.estado.eventos || []).filter(e => e.data >= hoje)
+      .sort((a, b) => String(a.data).localeCompare(String(b.data))).slice(0, 3);
+    if (!proximos.length) return "";
+    return `<div class="cartao"><h2>📅 Próximos eventos</h2>`
+      + proximos.map(ev => itemEventoHtml(ev, "evento")).join("")
+      + `<button type="button" class="btn claro" data-v27-ir="eventos">Ver calendário completo</button></div>`;
+  }
+  function htmlResultadosHome() {
+    const recentes = (V.estado.resultados || []).slice()
+      .sort((a, b) => String(b.data || "").localeCompare(String(a.data || ""))).slice(0, 3);
+    if (!recentes.length) return "";
+    return `<div class="cartao"><h2>⚽ Resultados da semana</h2>`
+      + recentes.map(r => `<div class="v27-placar"><span>${esc(r.timeA)}</span>
+          <span class="nums">${esc(r.placarA)} x ${esc(r.placarB)}</span>
+          <span>${esc(r.timeB)}</span></div>
+          <p class="sub" style="text-align:center">${esc([r.modalidade, dataBR(r.data)].filter(Boolean).join(" • "))}</p>`).join("")
+      + `<button type="button" class="btn claro" data-v27-ir="resultados">Ver resultados e artilharia</button></div>`;
+  }
+  function htmlEnquete(compacta) {
+    const e = V.estado.enquete;
+    if (!e || !e.pergunta || !(e.opcoes || []).length) return "";
+    const usuarios = V.usuarios || [];
+    const votos = e.opcoes.map((_, i) =>
+      usuarios.filter(u => u.dados.votoEnquete === i).length);
+    const total = votos.reduce((a, b) => a + b, 0);
+    const meuVoto = V.meu ? V.meu.votoEnquete : -1;
+    return `<div class="cartao"><h2>🗳️ Enquete da região</h2>
+      <p class="sub">${esc(e.pergunta)}</p>`
+      + e.opcoes.map((op, i) => {
+        const pct = total ? Math.round(votos[i] * 100 / total) : 0;
+        return `<button type="button" class="v27-opcao ${meuVoto === i ? "sel" : ""}"
+            data-v27-voto="${i}">${meuVoto === i ? "✅ " : ""}${esc(op)}
+            <span style="float:right;color:var(--cinza)">${votos[i]} voto(s) • ${pct}%</span></button>
+          <div class="v27-barra"><i style="width:${pct}%"></i></div>`;
+      }).join("")
+      + `<p class="sub">${total} voto(s)${meuVoto >= 0 ? " — toque em outra opção para trocar seu voto" : ""}</p>`
+      + (compacta ? "" : botoesAdminEnquete()) + `</div>`;
+  }
+  function botoesAdminEnquete() {
+    return ehAdmin() ? `<div class="v27-linha-acoes">
+      <button class="btn pequeno claro" data-v27="enquete-editar">Editar enquete</button>
+      <button class="btn pequeno perigo" data-v27="enquete-excluir">Excluir</button></div>` : "";
+  }
+  function ligarVotos(raiz, aoMudar) {
+    (raiz || tela).querySelectorAll("[data-v27-voto]").forEach(b => {
+      b.onclick = async () => {
+        V.meu.votoEnquete = Number(b.dataset.v27Voto);
+        await salvarMeu();
+        await carregarUsuarios(true);
+        toast("Voto registrado! 🗳️");
+        if (aoMudar) aoMudar(); else montarHome(true);
+      };
+    });
+  }
+  async function montarHome(remontar) {
+    ligarBanner();
+    if (!uid() || !regiaoId()) return;
+    let caixa = tela.querySelector("#v27-home");
+    if (!caixa) {
+      caixa = document.createElement("div");
+      caixa.id = "v27-home";
+      const banner = tela.querySelector(".banner, .banner-pilha");
+      const controles = tela.querySelector(".v27-banner-controles");
+      if (controles) controles.after(caixa);
+      else if (banner) banner.after(caixa);
+      else tela.prepend(caixa);
+    }
+    if (!remontar && caixa.dataset.pronto) return;
+    caixa.innerHTML = `<div class="v27-hub"><h2>✨ Novidades</h2>
+      <p>Carregando as novidades da região…</p></div>`;
+    const ok = await carregar();
+    if (!document.body.contains(caixa)) return;
+    await carregarUsuarios().catch(() => {});
+    if (!document.body.contains(caixa)) return;
+    caixa.dataset.pronto = "1";
+    caixa.innerHTML =
+      htmlContagem() + htmlVersiculo() + htmlFotoDia()
+      + `<div class="v27-hub"><h2>✨ Novidades da v2.7</h2>
+           <p>Eventos, enquete, quiz, figurinhas, torneio ao vivo e muito mais:</p>
+           ${gradeAtalhos(false)}</div>`
+      + htmlEventosHome() + htmlResultadosHome() + htmlEnquete(true);
+    ligarAtalhos(caixa);
+    ligarQueroIr(caixa);
+    ligarVotos(caixa);
+    ligarContagem();
+    conferirAvisos().catch(() => {});
+    if (!ok) toast("Sem internet agora: mostrando o que já estava guardado.");
+  }
+
+  /* ---------------- hub (tela Novidades) ---------------- */
+  async function telaHub() {
+    abrirTela("hub", carregandoHtml("Novidades"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    const nivel = nivelDe(V.meu.pontos || 0);
+    abrirTela("hub", cabecalho("✨ Novidades", "Tudo da v2.7 na sua região", "v2.7")
+      + `<div class="cartao"><h2>Olá, ${esc((meuNome() || "").split(" ")[0])}! 👋</h2>
+           <p class="sub">Você tem <strong>${V.meu.pontos || 0} pontos</strong>
+           <span class="v27-selo-nivel ${nivel.classe}">${nivel.nome}</span>
+           • ${V.meu.figurinhas.length} figurinha(s) • ${V.meu.medalhas.length} medalha(s)</p>
+           ${gradeAtalhos(true)}</div>`
+      + htmlContagem() + htmlVersiculo());
+    ligarAtalhos(tela);
+    ligarContagem();
+  }
+  function voltar() {
+    limparTimers();
+    const telao = document.querySelector("#v27-telao");
+    if (telao) { telao.remove(); return; }
+    if (V.telaV27 && V.telaV27 !== "hub" && V.telaV27 !== "visitante") telaHub();
+    else if (typeof telaInicio === "function" && uid()) telaInicio();
+    else if (typeof telaEntrada === "function") telaEntrada();
+  }
+  function abrir(nome) {
+    const telas = {
+      hub: telaHub, eventos: telaEventos, resultados: telaResultados,
+      votacoes: telaVotacoes, mural: telaMural, presenca: telaPresenca,
+      diversao: telaDiversao, album: telaAlbum, perfil: telaPerfil,
+      torneio: telaTorneioVivo, time: telaTime, regioes: telaRegioes,
+      admin: telaAdminV27, visitante: telaVisitante,
+    };
+    (telas[nome] || telaHub)();
+  }
+
+  /* ---------------- eventos, treinos, amistosos, espera ---------------- */
+  function formEvento(tipo, item) {
+    const ehAmistoso = tipo === "amistoso";
+    formV27((item ? "Editar " : "Novo ") + tipo, [
+      ehAmistoso
+        ? { id: "regiaoAdversaria", rotulo: "Região adversária", valor: item && item.regiaoAdversaria }
+        : { id: "titulo", rotulo: "Título", valor: item && item.titulo,
+            placeholder: tipo === "treino" ? "Ex.: Treino de futsal" : "Ex.: Amistoso de futsal" },
+      { id: "modalidade", rotulo: "Modalidade", tipo: "select",
+        opcoes: [""].concat((window.MODALIDADES || []).map(m => m.nome)),
+        valor: item && item.modalidade },
+      { id: "data", rotulo: "Data", tipo: "date", valor: (item && item.data) || hojeISO() },
+      { id: "hora", rotulo: "Hora", tipo: "time", valor: item && item.hora },
+      { id: "local", rotulo: "Local", valor: item && item.local },
+      ...(ehAmistoso ? [
+        { id: "placarA", rotulo: "Placar da nossa região (vazio = ainda não jogou)", tipo: "number", valor: item && item.placarA },
+        { id: "placarB", rotulo: "Placar da outra região", tipo: "number", valor: item && item.placarB },
+      ] : []),
+    ], async v => {
+      if (ehAmistoso && !v.regiaoAdversaria) { toast("Escreva a região adversária."); return; }
+      if (!ehAmistoso && !v.titulo) { toast("Escreva o título."); return; }
+      if (ehAmistoso) {
+        v.placarA = v.placarA === 0 && !(item && item.placarA !== null) && !v.placarB ? null : v.placarA;
+      }
+      const lista = V.estado[tipo === "evento" ? "eventos" : tipo === "treino" ? "treinos" : "amistosos"];
+      if (item) Object.assign(item, v);
+      else lista.push(Object.assign({ id: novoId(tipo[0]) }, v));
+      if (await salvarEstado()) { toast("Salvo! 📅"); telaEventos(); }
+    });
+  }
+  async function telaEventos() {
+    abrirTela("eventos", carregandoHtml("Eventos"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    const hoje = hojeISO();
+    const ordenar = lista => (lista || []).slice()
+      .sort((a, b) => String(a.data).localeCompare(String(b.data)));
+    const eventos = ordenar(V.estado.eventos);
+    const treinos = ordenar(V.estado.treinos);
+    const amistosos = ordenar(V.estado.amistosos);
+    const secao = (titulo, lista, tipo, vazio) => `<div class="cartao"><h2>${titulo}</h2>`
+      + (lista.length ? lista.map(ev =>
+          itemEventoHtml(ev, tipo) + botoesAdminItem(tipo + "-editar", tipo + "-excluir", ev.id)).join("")
+        : `<p class="sub">${vazio}</p>`)
+      + botaoNovoAdmin(tipo + "-novo", "Adicionar " + tipo) + `</div>`;
+    abrirTela("eventos", cabecalho("📅 Eventos da região",
+        "Calendário, treinos e amistosos — toque em Quero ir", "v2.7")
+      + htmlContagem()
+      + secao("📅 Calendário de eventos", eventos, "evento",
+          "Nenhum evento marcado ainda." + (ehAdmin() ? " Toque em Adicionar evento." : ""))
+      + secao("🏃 Convites para treino", treinos, "treino", "Nenhum treino marcado ainda.")
+      + secao("🤝 Desafio/amistoso entre regiões", amistosos, "amistoso",
+          "Nenhum amistoso marcado ainda.")
+      + `<div class="cartao"><h2>⏰ Lembrete do jogo</h2>
+           <p class="sub">Nos eventos que você marcou "Quero ir", o site avisa um dia antes
+           (ao abrir o site; com permissão, também por notificação).</p>
+           <button class="btn claro" data-v27="notificacao">Ativar notificações neste aparelho</button></div>`
+      + htmlEspera());
+    ligarContagem();
+    ligarQueroIr(tela, telaEventos);
+    const achar = (tipo, id) => (V.estado[tipo === "evento" ? "eventos"
+      : tipo === "treino" ? "treinos" : "amistosos"] || []).find(x => x.id === id);
+    const acoes = { notificacao: async () => {
+      if (!("Notification" in window)) { toast("Este navegador não tem notificação."); return; }
+      const p = await Notification.requestPermission();
+      toast(p === "granted" ? "Notificações ativadas! 🔔" : "Permissão não concedida.");
+    } };
+    for (const tipo of ["evento", "treino", "amistoso"]) {
+      acoes[tipo + "-novo"] = () => formEvento(tipo, null);
+      acoes[tipo + "-editar"] = id => formEvento(tipo, achar(tipo, id));
+      acoes[tipo + "-excluir"] = id => confirmarExcluir(tipo, async () => {
+        const chave = tipo === "evento" ? "eventos" : tipo === "treino" ? "treinos" : "amistosos";
+        V.estado[chave] = V.estado[chave].filter(x => x.id !== id);
+        if (await salvarEstado()) telaEventos();
+      });
+    }
+    ligarAcoesEspera(acoes, telaEventos);
+    ligarAcoes(acoes);
+  }
+  function htmlEspera() {
+    const minha = V.meu.espera;
+    const listaAdmin = ehAdmin() ? (V.usuarios || [])
+      .filter(u => u.dados.espera)
+      .map(u => `<div class="v27-item"><div class="cresce">
+          <strong>${esc(u.dados.nome || "Sem nome")}</strong>
+          <div class="mini">esperando vaga em ${esc(u.dados.espera.modalidade)}
+            (${esc(rotuloGenero(u.dados.espera.genero))}) desde ${dataBR(new Date(u.dados.espera.ts).toISOString())}</div></div></div>`).join("") : "";
+    const aprovados = (V.estado.espera || []).map(e =>
+      `<div class="v27-item"><div class="cresce"><strong>${esc(e.nome)}</strong>
+        <div class="mini">${esc(e.modalidade)} (${esc(rotuloGenero(e.genero))})</div></div>
+        ${ehAdmin() ? `<button class="btn pequeno perigo" data-v27="espera-remover" data-id="${esc(e.id)}">Remover</button>` : ""}</div>`).join("");
+    return `<div class="cartao"><h2>⏳ Lista de espera</h2>
+      <p class="sub">Modalidade lotou? Entre na lista de espera que o líder chama quando abrir vaga.</p>
+      ${minha ? `<p class="sub">✅ Você está na espera de <strong>${esc(minha.modalidade)}</strong>
+          (${esc(rotuloGenero(minha.genero))}).</p>
+        <button class="btn branco" data-v27="espera-sair">Sair da lista de espera</button>`
+        : `<button class="btn claro" data-v27="espera-entrar">Entrar na lista de espera</button>`}
+      ${aprovados ? `<h2 style="margin-top:14px">Na lista (confirmados pelo líder)</h2>${aprovados}` : ""}
+      ${ehAdmin() && listaAdmin ? `<h2 style="margin-top:14px">Pedidos aguardando (só líder/ADM vê)</h2>${listaAdmin}` : ""}
+      ${ehAdmin() ? `<button class="btn" data-v27="espera-adicionar">＋ Adicionar pessoa à lista</button>` : ""}
+      </div>`;
+  }
+  function ligarAcoesEspera(acoes, redesenhar) {
+    acoes["espera-entrar"] = () => formV27("Lista de espera", [
+      { id: "modalidade", rotulo: "Modalidade", tipo: "select",
+        opcoes: (window.MODALIDADES || []).map(m => m.nome) },
+      { id: "genero", rotulo: "Masculino ou feminino?", tipo: "select",
+        opcoes: ["masculino", "feminino"] },
+    ], async v => {
+      V.meu.espera = { modalidade: v.modalidade, genero: v.genero, ts: Date.now() };
+      await salvarMeu();
+      toast("Você entrou na lista de espera de " + v.modalidade + ". ⏳");
+      redesenhar();
+    });
+    acoes["espera-sair"] = async () => {
+      V.meu.espera = null; await salvarMeu(); toast("Você saiu da lista de espera."); redesenhar();
+    };
+    acoes["espera-adicionar"] = () => formV27("Adicionar à lista de espera", [
+      { id: "nome", rotulo: "Nome da pessoa" },
+      { id: "modalidade", rotulo: "Modalidade", tipo: "select",
+        opcoes: (window.MODALIDADES || []).map(m => m.nome) },
+      { id: "genero", rotulo: "Masculino ou feminino?", tipo: "select",
+        opcoes: ["masculino", "feminino"] },
+    ], async v => {
+      if (!v.nome) { toast("Escreva o nome."); return; }
+      V.estado.espera.push({ id: novoId("e"), nome: v.nome,
+        modalidade: v.modalidade, genero: v.genero, ts: Date.now() });
+      if (await salvarEstado()) redesenhar();
+    });
+    acoes["espera-remover"] = id => confirmarExcluir("da lista de espera", async () => {
+      V.estado.espera = V.estado.espera.filter(e => e.id !== id);
+      if (await salvarEstado()) redesenhar();
+    });
+  }
+
+  /* ---------------- resultados, súmulas e artilharia ---------------- */
+  function artilharia() {
+    const mapa = new Map();
+    for (const s of V.estado.sumulas || []) {
+      for (const g of s.gols || []) {
+        const chave = norm(g.nome);
+        if (!chave) continue;
+        const atual = mapa.get(chave) || { nome: g.nome, time: g.time || "", qtd: 0 };
+        atual.qtd += Number(g.qtd) || 0;
+        if (g.time) atual.time = g.time;
+        mapa.set(chave, atual);
+      }
+    }
+    return [...mapa.values()].sort((a, b) => b.qtd - a.qtd);
+  }
+  function formResultado(item) {
+    formV27(item ? "Editar resultado" : "Novo resultado", [
+      { id: "modalidade", rotulo: "Modalidade", tipo: "select",
+        opcoes: [""].concat((window.MODALIDADES || []).map(m => m.nome)),
+        valor: item && item.modalidade },
+      { id: "timeA", rotulo: "Time A", valor: item && item.timeA },
+      { id: "placarA", rotulo: "Pontos/gols do time A", tipo: "number", valor: item && item.placarA },
+      { id: "timeB", rotulo: "Time B", valor: item && item.timeB },
+      { id: "placarB", rotulo: "Pontos/gols do time B", tipo: "number", valor: item && item.placarB },
+      { id: "data", rotulo: "Data do jogo", tipo: "date", valor: (item && item.data) || hojeISO() },
+    ], async v => {
+      if (!v.timeA || !v.timeB) { toast("Escreva os dois times."); return; }
+      if (item) Object.assign(item, v);
+      else V.estado.resultados.push(Object.assign({ id: novoId("r") }, v));
+      if (await salvarEstado()) { toast("Resultado salvo! ⚽"); telaResultados(); }
+    });
+  }
+  function formSumula(item) {
+    const golsTexto = item ? (item.gols || [])
+      .map(g => g.nome + " | " + (g.time || "") + " | " + g.qtd).join("\n") : "";
+    formV27(item ? "Editar súmula" : "Nova súmula do jogo", [
+      { id: "modalidade", rotulo: "Modalidade", tipo: "select",
+        opcoes: [""].concat((window.MODALIDADES || []).map(m => m.nome)),
+        valor: item && item.modalidade },
+      { id: "data", rotulo: "Data", tipo: "date", valor: (item && item.data) || hojeISO() },
+      { id: "timeA", rotulo: "Time A", valor: item && item.timeA },
+      { id: "placarA", rotulo: "Placar A", tipo: "number", valor: item && item.placarA },
+      { id: "timeB", rotulo: "Time B", valor: item && item.timeB },
+      { id: "placarB", rotulo: "Placar B", tipo: "number", valor: item && item.placarB },
+      { id: "gols", rotulo: "Gols/pontos — um por linha: Nome | Time | Quantidade",
+        tipo: "textarea", linhas: 5, valor: golsTexto,
+        placeholder: "João Santos | Guerreiros da Fé | 3" },
+    ], async v => {
+      if (!v.timeA || !v.timeB) { toast("Escreva os dois times."); return; }
+      const gols = v.gols.split("\n").map(linha => {
+        const p = linha.split("|").map(x => x.trim());
+        return p[0] ? { nome: p[0], time: p[1] || "", qtd: Number(p[2]) || 1 } : null;
+      }).filter(Boolean);
+      const dados = { modalidade: v.modalidade, data: v.data, timeA: v.timeA,
+        placarA: v.placarA, timeB: v.timeB, placarB: v.placarB, gols };
+      if (item) Object.assign(item, dados);
+      else V.estado.sumulas.push(Object.assign({ id: novoId("s") }, dados));
+      if (await salvarEstado()) { toast("Súmula salva! 📋"); telaResultados(); }
+    });
+  }
+  async function telaResultados() {
+    abrirTela("resultados", carregandoHtml("Resultados"));
+    await carregar();
+    const resultados = (V.estado.resultados || []).slice()
+      .sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+    const sumulas = (V.estado.sumulas || []).slice()
+      .sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+    const art = artilharia();
+    abrirTela("resultados", cabecalho("⚽ Resultados e súmulas",
+        "Placares da semana, súmula do jogo e artilharia", "v2.7")
+      + `<div class="cartao"><h2>⚽ Resultados dos jogos</h2>`
+      + (resultados.length ? resultados.map(r =>
+          `<div class="v27-placar"><span>${esc(r.timeA)}</span>
+             <span class="nums">${esc(r.placarA)} x ${esc(r.placarB)}</span>
+             <span>${esc(r.timeB)}</span></div>
+           <p class="sub" style="text-align:center">${esc([r.modalidade, dataBR(r.data)].filter(Boolean).join(" • "))}</p>`
+          + botoesAdminItem("resultado-editar", "resultado-excluir", r.id)).join("")
+        : `<p class="sub">Nenhum resultado publicado ainda.</p>`)
+      + botaoNovoAdmin("resultado-novo", "Publicar resultado") + `</div>`
+      + `<div class="cartao"><h2>📋 Súmulas</h2>`
+      + (sumulas.length ? sumulas.map(s =>
+          `<div class="v27-item"><div class="cresce">
+             <strong>${esc(s.timeA)} ${esc(s.placarA)} x ${esc(s.placarB)} ${esc(s.timeB)}</strong>
+             <div class="mini">${esc([s.modalidade, dataBR(s.data)].filter(Boolean).join(" • "))}</div>
+             ${(s.gols || []).length ? `<div class="mini">⚽ ${s.gols.map(g =>
+               esc(g.nome) + " (" + esc(g.qtd) + ")").join(", ")}</div>` : ""}
+           </div></div>`
+          + botoesAdminItem("sumula-editar", "sumula-excluir", s.id)).join("")
+        : `<p class="sub">Nenhuma súmula ainda. A súmula guarda o placar e quem fez os gols/pontos.</p>`)
+      + botaoNovoAdmin("sumula-nova", "Nova súmula") + `</div>`
+      + `<div class="cartao"><h2>👟 Artilharia</h2>`
+      + (art.length ? `<div class="v27-ranking">` + art.slice(0, 15).map((a, i) =>
+          `<div class="v27-item"><span class="pos">${i + 1}º</span>
+             <div class="cresce"><strong>${esc(a.nome)}</strong>
+             <div class="mini">${esc(a.time)}</div></div>
+             <strong>${a.qtd} gol(s)/ponto(s)</strong></div>`).join("") + `</div>`
+        : `<p class="sub">A artilharia aparece aqui a partir das súmulas.</p>`)
+      + `</div>`);
+    ligarAcoes({
+      "resultado-novo": () => formResultado(null),
+      "resultado-editar": id => formResultado(V.estado.resultados.find(r => r.id === id)),
+      "resultado-excluir": id => confirmarExcluir("o resultado", async () => {
+        V.estado.resultados = V.estado.resultados.filter(r => r.id !== id);
+        if (await salvarEstado()) telaResultados();
+      }),
+      "sumula-nova": () => formSumula(null),
+      "sumula-editar": id => formSumula(V.estado.sumulas.find(s => s.id === id)),
+      "sumula-excluir": id => confirmarExcluir("a súmula", async () => {
+        V.estado.sumulas = V.estado.sumulas.filter(s => s.id !== id);
+        if (await salvarEstado()) telaResultados();
+      }),
+    });
+  }
+
+  /* ---------------- votações: enquete, melhor jogador, palpite, torcida, satisfação ---------------- */
+  function formEnquete() {
+    const e = V.estado.enquete || {};
+    formV27("Enquete da região", [
+      { id: "pergunta", rotulo: "Pergunta", valor: e.pergunta },
+      { id: "opcoes", rotulo: "Opções (uma por linha)", tipo: "textarea", linhas: 4,
+        valor: (e.opcoes || []).join("\n") },
+    ], async v => {
+      const opcoes = v.opcoes.split("\n").map(x => x.trim()).filter(Boolean);
+      if (!v.pergunta || opcoes.length < 2) { toast("Escreva a pergunta e pelo menos 2 opções."); return; }
+      V.estado.enquete = { pergunta: v.pergunta, opcoes, ativa: true, ts: Date.now() };
+      if (await salvarEstado()) { toast("Enquete publicada! 🗳️"); telaVotacoes(); }
+    });
+  }
+  async function telaVotacoes() {
+    abrirTela("votacoes", carregandoHtml("Votações"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    const mj = V.estado.melhorJogador;
+    const votosMelhor = nome => (V.usuarios || [])
+      .filter(u => u.dados.votoMelhor === nome).length;
+    const totalTorcida = (V.usuarios || []).reduce((s, u) => s + (u.dados.torcida || 0), 0);
+    const avaliacoes = (V.usuarios || []).map(u => u.dados.avaliacao).filter(a => a > 0);
+    const media = avaliacoes.length
+      ? (avaliacoes.reduce((a, b) => a + b, 0) / avaliacoes.length) : 0;
+    const campeaoAtual = V.estado.campeaoAtual || "";
+    const palpiteCerto = campeaoAtual && V.meu.palpite
+      && norm(V.meu.palpite) === norm(campeaoAtual);
+    const jaPremiou = V.meu.palpitePremio === campeaoAtual && campeaoAtual;
+    abrirTela("votacoes", cabecalho("🗳️ Enquete e votações",
+        "Sua opinião conta na região", "v2.7")
+      + (htmlEnquete(false) || `<div class="cartao"><h2>🗳️ Enquete da região</h2>
+           <p class="sub">Nenhuma enquete aberta agora.</p>
+           ${ehAdmin() ? `<button class="btn" data-v27="enquete-editar">Criar enquete</button>` : ""}</div>`)
+      + `<div class="cartao"><h2>🌟 Melhor jogador da rodada</h2>`
+      + (mj && (mj.candidatos || []).length
+          ? `<p class="sub">${esc(mj.rodada || "Vote no destaque da rodada")}</p>`
+            + mj.candidatos.map(nome =>
+              `<button type="button" class="v27-opcao ${V.meu.votoMelhor === nome ? "sel" : ""}"
+                 data-v27-melhor="${esc(nome)}">${V.meu.votoMelhor === nome ? "✅ " : "🌟 "}${esc(nome)}
+                 <span style="float:right;color:var(--cinza)">${votosMelhor(nome)} voto(s)</span></button>`).join("")
+          : `<p class="sub">Nenhuma votação de melhor jogador aberta.</p>`)
+      + (ehAdmin() ? `<div class="v27-linha-acoes">
+            <button class="btn pequeno claro" data-v27="melhor-editar">Editar candidatos</button>
+            ${mj ? `<button class="btn pequeno perigo" data-v27="melhor-excluir">Encerrar</button>` : ""}
+          </div>` : "")
+      + `</div>`
+      + `<div class="cartao"><h2>🔮 Palpite do campeão</h2>
+           <p class="sub">Acerte quem vai ser o campeão e ganhe a figurinha dourada + 50 pontos!</p>
+           ${campeaoAtual ? `<p class="sub">🏆 Campeão definido: <strong>${esc(campeaoAtual)}</strong></p>` : ""}
+           ${V.meu.palpite ? `<p class="sub">Seu palpite: <strong>${esc(V.meu.palpite)}</strong></p>` : ""}
+           ${palpiteCerto && !jaPremiou
+             ? `<button class="btn" data-v27="palpite-premio">🎉 Você acertou! Pegar figurinha dourada</button>`
+             : jaPremiou ? `<p class="sub">✅ Prêmio do palpite já resgatado.</p>`
+             : `<button class="btn claro" data-v27="palpite">${V.meu.palpite ? "Trocar meu palpite" : "Dar meu palpite"}</button>`}
+           ${ehAdmin() ? `<button class="btn branco" data-v27="campeao-atual">Definir campeão (líder/ADM)</button>` : ""}
+         </div>`
+      + `<div class="cartao" style="text-align:center"><h2>📣 Contador de torcida</h2>
+           <p style="font-size:44px;font-weight:900;color:var(--verde-escuro)">${totalTorcida}</p>
+           <p class="sub">gritos de torcida da região • você já torceu ${V.meu.torcida || 0} vez(es)</p>
+           <button class="btn" data-v27="torcida">📣 Torcer!</button></div>`
+      + `<div class="cartao" style="text-align:center"><h2>⭐ Pesquisa de satisfação</h2>
+           <p class="sub">Como foi o último evento? Toque nas estrelas.</p>
+           <div class="v27-estrelas">${[1, 2, 3, 4, 5].map(n =>
+             `<button type="button" data-v27-estrela="${n}"
+                class="${(V.meu.avaliacao || 0) >= n ? "acesa" : ""}"
+                aria-label="${n} estrela(s)">★</button>`).join("")}</div>
+           <p class="sub">${avaliacoes.length
+             ? "Média da região: " + media.toFixed(1).replace(".", ",")
+               + " de 5 (" + avaliacoes.length + " avaliação(ões))"
+             : "Ninguém avaliou ainda."}</p></div>`);
+    ligarVotos(tela, telaVotacoes);
+    tela.querySelectorAll("[data-v27-melhor]").forEach(b => {
+      b.onclick = async () => {
+        V.meu.votoMelhor = b.dataset.v27Melhor;
+        await salvarMeu(); await carregarUsuarios(true);
+        toast("Voto registrado! 🌟"); telaVotacoes();
+      };
+    });
+    tela.querySelectorAll("[data-v27-estrela]").forEach(b => {
+      b.onclick = async () => {
+        V.meu.avaliacao = Number(b.dataset.v27Estrela);
+        await salvarMeu(); await carregarUsuarios(true);
+        toast("Obrigado pela avaliação! ⭐"); telaVotacoes();
+      };
+    });
+    ligarAcoes({
+      "enquete-editar": formEnquete,
+      "enquete-excluir": () => confirmarExcluir("a enquete", async () => {
+        V.estado.enquete = null;
+        if (await salvarEstado()) telaVotacoes();
+      }),
+      "melhor-editar": () => formV27("Melhor jogador da rodada", [
+        { id: "rodada", rotulo: "Rodada (ex.: Rodada 3)", valor: mj && mj.rodada },
+        { id: "candidatos", rotulo: "Candidatos (um por linha)", tipo: "textarea", linhas: 4,
+          valor: mj ? (mj.candidatos || []).join("\n") : "" },
+      ], async v => {
+        const candidatos = v.candidatos.split("\n").map(x => x.trim()).filter(Boolean);
+        if (candidatos.length < 2) { toast("Coloque pelo menos 2 candidatos."); return; }
+        V.estado.melhorJogador = { rodada: v.rodada, candidatos, ativa: true };
+        if (await salvarEstado()) telaVotacoes();
+      }),
+      "melhor-excluir": () => confirmarExcluir("a votação", async () => {
+        V.estado.melhorJogador = null;
+        if (await salvarEstado()) telaVotacoes();
+      }),
+      "palpite": async () => {
+        let times = [];
+        try {
+          const publicos = await dbList(`regioes/${regiaoId()}/timesPublicos`);
+          times = [...new Set(publicos.map(t => t.nomeTime).filter(Boolean))];
+        } catch (e) { /* sem lista: digita livre */ }
+        formV27("Palpite do campeão", [
+          times.length
+            ? { id: "palpite", rotulo: "Quem vai ser o campeão?", tipo: "select",
+                opcoes: times, valor: V.meu.palpite }
+            : { id: "palpite", rotulo: "Quem vai ser o campeão?", valor: V.meu.palpite },
+        ], async v => {
+          V.meu.palpite = v.palpite;
+          await salvarMeu();
+          toast("Palpite registrado: " + v.palpite + " 🔮");
+          telaVotacoes();
+        });
+      },
+      "palpite-premio": async () => {
+        V.meu.palpitePremio = campeaoAtual;
+        await premiar(50, "esp:dourada-palpite", "Palpite certeiro!");
+        telaVotacoes();
+      },
+      "campeao-atual": () => formV27("Campeão definido", [
+        { id: "campeao", rotulo: "Nome do time campeão", valor: campeaoAtual },
+      ], async v => {
+        V.estado.campeaoAtual = v.campeao;
+        if (await salvarEstado()) { toast("Campeão definido! Quem palpitou certo já pode resgatar."); telaVotacoes(); }
+      }),
+      "torcida": async () => {
+        V.meu.torcida = (V.meu.torcida || 0) + 1;
+        await salvarMeu(); await carregarUsuarios(true);
+        telaVotacoes();
+      },
+    });
+  }
+
+  /* ---------------- mural, foto do dia, galeria, campeões ---------------- */
+  async function telaMural() {
+    abrirTela("mural", carregandoHtml("Mural e fotos"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    const pendentes = ehAdmin() ? (V.usuarios || []).filter(u => u.dados.muralPendente) : [];
+    const mural = (V.estado.mural || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    const galeria = (V.estado.galeria || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    const campeoes = (V.estado.campeoes || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    abrirTela("mural", cabecalho("💬 Mural e fotos",
+        "Recados da região, foto do dia e galeria do torneio", "v2.7")
+      + htmlFotoDia()
+      + (ehAdmin() ? `<div class="cartao"><h2>📸 Foto do dia (líder/ADM)</h2>
+           <p class="sub">Escolha a foto que aparece na tela inicial de todo mundo.</p>
+           <div class="v27-linha-acoes">
+             <button class="btn pequeno" data-v27="foto-dia">Escolher foto do dia</button>
+             ${V.estado.fotoDia ? `<button class="btn pequeno perigo" data-v27="foto-dia-remover">Remover</button>` : ""}
+           </div></div>` : "")
+      + `<div class="cartao"><h2>💬 Mural de recados</h2>`
+      + (mural.length ? mural.map(m =>
+          `<div class="v27-item"><div class="avatar" style="width:44px;height:44px;font-size:19px">
+             ${esc((m.nome || "?").trim()[0].toUpperCase())}</div>
+           <div class="cresce"><strong>${esc(m.nome)}</strong>
+             <div class="mini">${esc(new Date(m.ts || Date.now()).toLocaleString("pt-BR"))}</div>
+             <p>${esc(m.texto)}</p></div>
+           ${ehAdmin() ? `<button class="btn pequeno perigo" data-v27="mural-excluir" data-id="${esc(m.id)}">Apagar</button>` : ""}
+           </div>`).join("")
+        : `<p class="sub">Nenhum recado ainda. Seja o primeiro!</p>`)
+      + (V.meu.muralPendente
+          ? `<p class="sub">⏳ Seu recado está aguardando aprovação do líder: “${esc(V.meu.muralPendente.texto)}”</p>`
+          : `<textarea class="campo" id="v27-mural-texto" rows="3" maxlength="500"
+               placeholder="Escreva um recado para a região…"></textarea>
+             <button class="btn claro" data-v27="mural-postar">Postar no mural (passa pelo líder)</button>`)
+      + `</div>`
+      + (ehAdmin() && pendentes.length ? `<div class="cartao"><h2>⏳ Recados aguardando aprovação</h2>`
+          + pendentes.map(u => `<div class="v27-item"><div class="cresce">
+              <strong>${esc(u.dados.nome || "Sem nome")}</strong>
+              <p>${esc(u.dados.muralPendente.texto)}</p></div>
+              <div class="v27-linha-acoes" style="margin-top:0">
+                <button class="btn pequeno" data-v27="mural-aprovar" data-id="${esc(u.uid)}">Aprovar</button>
+                <button class="btn pequeno perigo" data-v27="mural-recusar" data-id="${esc(u.uid)}">Recusar</button>
+              </div></div>`).join("") + `</div>` : "")
+      + `<div class="cartao"><h2>🖼️ Galeria do torneio</h2>
+           <div class="v27-aviso">⚠️ As fotos da galeria são apagadas automaticamente depois de
+             <strong>30 dias</strong>. Salve no seu aparelho as que quiser guardar.</div>`
+      + (galeria.length ? `<div class="v27-galeria">` + galeria.map(f =>
+          `<figure><img src="${f.img}" alt="${esc(f.legenda || "Foto do torneio")}" data-v27-foto="${esc(f.id)}">
+             <figcaption>${esc(f.legenda || "")} ${dataBR(new Date(f.ts).toISOString())}
+             ${ehAdmin() ? `<br><button class="link" data-v27="galeria-excluir" data-id="${esc(f.id)}">apagar</button>` : ""}
+             </figcaption></figure>`).join("") + `</div>`
+        : `<p class="sub">Nenhuma foto na galeria ainda.</p>`)
+      + (ehAdmin() ? `<button class="btn" data-v27="galeria-adicionar">＋ Adicionar foto à galeria</button>` : "")
+      + `</div>`
+      + `<div class="cartao"><h2>🏆 Histórico de campeões</h2>
+           <div class="v27-aviso">⚠️ O histórico guarda os campeões por <strong>1 ano</strong>;
+             depois disso é apagado automaticamente.</div>`
+      + (campeoes.length ? campeoes.map(c =>
+          `<div class="v27-item"><span style="font-size:30px">🏆</span>
+             <div class="cresce"><strong>${esc(c.nome)}</strong>
+               <div class="mini">${esc([c.modalidade, c.regiao, c.ano].filter(Boolean).join(" • "))}</div></div>
+             <button class="btn pequeno claro" data-v27="certificado" data-id="${esc(c.id)}">Certificado PNG</button>
+             ${ehAdmin() ? `<button class="btn pequeno perigo" data-v27="campeao-excluir" data-id="${esc(c.id)}">Apagar</button>` : ""}
+           </div>`).join("")
+        : `<p class="sub">Nenhum campeão registrado ainda.</p>`)
+      + botaoNovoAdmin("campeao-novo", "Registrar campeão")
+      + `<button class="btn branco" data-v27="certificado-meu">🎓 Gerar meu certificado de campeão</button>
+         </div>`);
+    tela.querySelectorAll("[data-v27-foto]").forEach(img => {
+      img.onclick = () => abrirModal(`<h2>Foto do torneio</h2>
+        <img class="v27-img-completa" src="${img.src}" alt="Foto completa">
+        <button class="btn" onclick="fecharModal()">Fechar</button>`);
+    });
+    const escolherFoto = aoEscolher => {
+      if (typeof escolherImagem === "function") {
+        escolherImagem(900, 900, async img => {
+          aoEscolher(await imagemPequena(img.dataUrl, 640, 0.62));
+        });
+      } else toast("Escolha de imagem indisponível neste navegador.");
+    };
+    ligarAcoes({
+      "foto-dia": () => escolherFoto(async dataUrl => {
+        formV27("Foto do dia", [
+          { id: "legenda", rotulo: "Legenda (opcional)" },
+        ], async v => {
+          V.estado.fotoDia = { img: dataUrl, legenda: v.legenda, ts: Date.now() };
+          if (await salvarEstado()) { toast("Foto do dia publicada! 📸"); telaMural(); }
+        });
+      }),
+      "foto-dia-remover": async () => {
+        V.estado.fotoDia = null;
+        if (await salvarEstado()) telaMural();
+      },
+      "mural-postar": async () => {
+        const texto = (tela.querySelector("#v27-mural-texto").value || "").trim();
+        if (!texto) { toast("Escreva o recado primeiro."); return; }
+        if (ehAdmin()) {
+          V.estado.mural.push({ id: novoId("m"), nome: meuNome(), texto, ts: Date.now() });
+          if (await salvarEstado()) { toast("Recado publicado no mural! 💬"); telaMural(); }
+        } else {
+          V.meu.muralPendente = { texto, ts: Date.now() };
+          await salvarMeu();
+          toast("Recado enviado! Ele aparece depois que o líder aprovar. ⏳");
+          telaMural();
+        }
+      },
+      "mural-excluir": id => confirmarExcluir("o recado", async () => {
+        V.estado.mural = V.estado.mural.filter(m => m.id !== id);
+        if (await salvarEstado()) telaMural();
+      }),
+      "mural-aprovar": async pessoaUid => {
+        const u = (V.usuarios || []).find(x => x.uid === pessoaUid);
+        if (!u || !u.dados.muralPendente) return;
+        V.estado.mural.push({ id: novoId("m"), nome: u.dados.nome || "Sem nome",
+          texto: u.dados.muralPendente.texto, ts: Date.now() });
+        if (await salvarEstado()) {
+          toast("Recado aprovado e publicado! 💬");
+          toast("Peça para a pessoa abrir o site de novo para liberar um novo recado.");
+          telaMural();
+        }
+      },
+      "mural-recusar": pessoaUid => {
+        toast("Recado recusado. Ele some quando a pessoa postar outro ou o líder pedir para apagar.");
+      },
+      "galeria-adicionar": () => {
+        if ((V.estado.galeria || []).length >= 12) {
+          toast("Galeria cheia (12 fotos). Apague as antigas primeiro para não pesar na central.");
+          return;
+        }
+        escolherFoto(async dataUrl => {
+          formV27("Foto da galeria", [
+            { id: "legenda", rotulo: "Legenda (opcional)" },
+          ], async v => {
+            V.estado.galeria.push({ id: novoId("g"), img: dataUrl,
+              legenda: v.legenda, ts: Date.now() });
+            if (await salvarEstado()) { toast("Foto adicionada! 🖼️ (apaga sozinha em 30 dias)"); telaMural(); }
+          });
+        });
+      },
+      "galeria-excluir": id => confirmarExcluir("a foto", async () => {
+        V.estado.galeria = V.estado.galeria.filter(f => f.id !== id);
+        if (await salvarEstado()) telaMural();
+      }),
+      "campeao-novo": () => formV27("Registrar campeão", [
+        { id: "nome", rotulo: "Nome do time/pessoa campeã" },
+        { id: "modalidade", rotulo: "Modalidade", tipo: "select",
+          opcoes: [""].concat((window.MODALIDADES || []).map(m => m.nome)) },
+        { id: "ano", rotulo: "Ano", tipo: "number", valor: new Date().getFullYear() },
+      ], async v => {
+        if (!v.nome) { toast("Escreva o nome do campeão."); return; }
+        V.estado.campeoes.push({ id: novoId("c"), nome: v.nome,
+          modalidade: v.modalidade, regiao: regiaoNome(), ano: v.ano, ts: Date.now() });
+        if (await salvarEstado()) { toast("Campeão registrado! 🏆 (fica no histórico por 1 ano)"); telaMural(); }
+      }),
+      "campeao-excluir": id => confirmarExcluir("o campeão do histórico", async () => {
+        V.estado.campeoes = V.estado.campeoes.filter(c => c.id !== id);
+        if (await salvarEstado()) telaMural();
+      }),
+      "certificado": id => {
+        const c = (V.estado.campeoes || []).find(x => x.id === id);
+        if (c) baixarCanvas(canvasCertificado(c.nome, c.modalidade,
+          new Date(c.ts || Date.now()).toISOString()), "certificado-campeao.png");
+      },
+      "certificado-meu": () => formV27("Meu certificado de campeão", [
+        { id: "nome", rotulo: "Nome no certificado", valor: meuNome() },
+        { id: "modalidade", rotulo: "Modalidade", tipo: "select",
+          opcoes: (window.MODALIDADES || []).map(m => m.nome) },
+      ], v => {
+        baixarCanvas(canvasCertificado(v.nome || meuNome(), v.modalidade, hojeISO()),
+          "certificado-campeao.png");
+        toast("Certificado gerado no seu aparelho! 🎓");
+      }),
+    });
+  }
+
+  /* ---------------- presença na igreja + ranking ---------------- */
+  async function pessoasInscritas() {
+    const times = await dbList(`regioes/${regiaoId()}/times`).catch(() => []);
+    const pessoas = new Map();
+    const adicionar = (nome, extra) => {
+      const chave = norm(nome);
+      if (!chave) return;
+      if (!pessoas.has(chave)) pessoas.set(chave, { chave, nome, modalidades: [] });
+      if (extra) pessoas.get(chave).modalidades.push(extra);
+    };
+    for (const t of times) {
+      const rotulo = (t.modalidade || "") + " " + rotuloGenero(t.genero).toLowerCase();
+      if (t.capitao && t.capitao.nome) adicionar(t.capitao.nome, rotulo);
+      for (const j of t.jogadores || []) adicionar(j.nome, rotulo);
+    }
+    return [...pessoas.values()].sort((a, b) => a.nome.localeCompare(b.nome));
+  }
+  function rankingPresenca(mesAtual) {
+    const prefixo = new Date().toISOString().slice(0, 7);
+    return Object.values(V.estado.presencas || {})
+      .map(p => ({ nome: p.nome, dias: p.dias || [],
+        qtd: (p.dias || []).filter(d => !mesAtual || String(d).startsWith(prefixo)).length }))
+      .filter(p => p.qtd > 0)
+      .sort((a, b) => b.qtd - a.qtd);
+  }
+  async function telaPresenca() {
+    abrirTela("presenca", carregandoHtml("Presença"));
+    await carregar();
+    const hoje = hojeISO();
+    let inscritos = [];
+    if (ehAdmin()) inscritos = await pessoasInscritas();
+    const rankingMes = rankingPresenca(true);
+    const rankingGeral = rankingPresenca(false);
+    const listaRanking = (lista, vazio) => lista.length
+      ? `<div class="v27-ranking">` + lista.slice(0, 20).map((p, i) =>
+          `<div class="v27-item"><span class="pos">${i + 1}º</span>
+             <div class="cresce"><strong>${esc(p.nome)}</strong>
+               <div class="mini">dias: ${p.dias.slice().sort().map(dataBR).join(", ")}</div></div>
+             <strong>${p.qtd} presença(s)</strong></div>`).join("") + `</div>`
+      : `<p class="sub">${vazio}</p>`;
+    abrirTela("presenca", cabecalho("✅ Presença na igreja",
+        "Confirmação de quem compareceu — só controle, a inscrição não fica inválida", "v2.7")
+      + `<div class="v27-aviso">ℹ️ A presença é só um controle de quem está vindo à igreja.
+           Quem não confirmar <strong>não perde a inscrição</strong>.</div>`
+      + (ehAdmin() ? `<div class="cartao"><h2>✅ Confirmar presença de hoje (${dataBR(hoje)})</h2>
+           <p class="sub">Botão ao lado do nome de cada inscrito. Cada dia que a pessoa vier,
+             confirme de novo: os dias ficam registrados no nome dela.</p>`
+          + (inscritos.length ? inscritos.map(p => {
+              const registro = (V.estado.presencas || {})[p.chave];
+              const dias = registro ? registro.dias || [] : [];
+              const veioHoje = dias.includes(hoje);
+              return `<div class="v27-item"><div class="cresce">
+                  <strong>${esc(p.nome)}</strong>
+                  <div class="mini">${esc([...new Set(p.modalidades)].join(", "))}</div>
+                  <div class="mini">${dias.length
+                    ? "Presenças: " + dias.slice().sort().map(dataBR).join(", ")
+                    : "Nenhuma presença registrada ainda."}</div></div>
+                <button type="button" class="btn pequeno ${veioHoje ? "" : "claro"}"
+                  data-v27-presenca="${esc(p.chave)}" data-nome="${esc(p.nome)}">
+                  ${veioHoje ? "✅ Veio hoje" : "Confirmar presença"}</button></div>`;
+            }).join("")
+            : `<p class="sub">Nenhum inscrito encontrado na região ainda.</p>`)
+          + `</div>` : "")
+      + `<div class="cartao"><h2>🏅 Ranking de presença do mês</h2>`
+      + listaRanking(rankingMes, "Nenhuma presença registrada neste mês ainda.") + `</div>`
+      + `<div class="cartao"><h2>📋 Presenças registradas (geral)</h2>`
+      + listaRanking(rankingGeral, "Nenhuma presença registrada ainda.") + `</div>`);
+    tela.querySelectorAll("[data-v27-presenca]").forEach(b => {
+      b.onclick = async () => {
+        const chave = b.dataset.v27Presenca;
+        V.estado.presencas = V.estado.presencas || {};
+        const registro = V.estado.presencas[chave]
+          || { nome: b.dataset.nome, dias: [] };
+        registro.nome = b.dataset.nome;
+        if (registro.dias.includes(hoje)) {
+          registro.dias = registro.dias.filter(d => d !== hoje);
+          toast("Presença de hoje desfeita para " + registro.nome + ".");
+        } else {
+          registro.dias.push(hoje);
+          toast("Presença confirmada: " + registro.nome + " ✅");
+        }
+        V.estado.presencas[chave] = registro;
+        if (await salvarEstado()) telaPresenca();
+      };
+    });
+  }
+
+  /* ---------------- diversão: versículo, quiz, quem sou eu, desafio, missão, medalha ---------------- */
+  function formPergunta(tipo, atual) {
+    const ehQuiz = tipo === "quiz";
+    formV27(ehQuiz ? "Quiz bíblico da semana" : "Quem sou eu? bíblico", [
+      { id: "pergunta", rotulo: ehQuiz ? "Pergunta" : "Dica (sem falar o nome)",
+        valor: atual && (atual.pergunta || atual.dica) },
+      { id: "opcoes", rotulo: "Opções (uma por linha)", tipo: "textarea", linhas: 4,
+        valor: atual ? (atual.opcoes || []).join("\n") : "" },
+      { id: "correta", rotulo: "Número da opção certa (1, 2, 3…)", tipo: "number",
+        valor: atual ? (atual.correta || 0) + 1 : 1 },
+    ], async v => {
+      const opcoes = v.opcoes.split("\n").map(x => x.trim()).filter(Boolean);
+      if (!v.pergunta || opcoes.length < 2) { toast("Escreva a pergunta/dica e pelo menos 2 opções."); return; }
+      const dados = { opcoes, correta: Math.min(opcoes.length - 1, Math.max(0, v.correta - 1)),
+        semana: semanaAtual() };
+      if (ehQuiz) V.estado.quiz = Object.assign({ pergunta: v.pergunta }, dados);
+      else V.estado.quemSouEu = Object.assign({ dica: v.pergunta }, dados);
+      if (await salvarEstado()) { toast("Publicado para esta semana! 🎮"); telaDiversao(); }
+    });
+  }
+  function htmlPergunta(tipo) {
+    const dados = tipo === "quiz" ? V.estado.quiz : V.estado.quemSouEu;
+    const titulo = tipo === "quiz" ? "🧠 Quiz bíblico da semana" : "🕵️ Quem sou eu? bíblico";
+    const jaRespondeu = tipo === "quiz"
+      ? V.meu.quizSemana === (dados && dados.semana)
+      : V.meu.quemSemana === (dados && dados.semana);
+    let corpo;
+    if (!dados || !(dados.opcoes || []).length) {
+      corpo = `<p class="sub">Nada publicado para esta semana ainda.</p>`;
+    } else if (jaRespondeu) {
+      const acertou = tipo === "quiz" ? V.meu.quizAcertou : V.meu.quemAcertou;
+      corpo = `<p class="sub">${esc(dados.pergunta || dados.dica)}</p>
+        <p class="sub">${acertou ? "✅ Você acertou esta semana! Volte na próxima."
+          : "❌ Não foi dessa vez. A resposta certa era: <strong>"
+            + esc(dados.opcoes[dados.correta] || "") + "</strong>. Semana que vem tem outra!"}</p>`;
+    } else {
+      corpo = `<p class="sub">${esc(dados.pergunta || dados.dica)}</p>
+        <p class="sub">Valendo 20 pontos + figurinha. Só uma tentativa por semana!</p>`
+        + dados.opcoes.map((op, i) =>
+          `<button type="button" class="v27-opcao" data-v27-pergunta="${tipo}:${i}">${esc(op)}</button>`).join("");
+    }
+    return `<div class="cartao"><h2>${titulo}</h2>${corpo}`
+      + (ehAdmin() ? `<div class="v27-linha-acoes">
+          <button class="btn pequeno claro" data-v27="${tipo}-editar">${dados ? "Trocar" : "Criar"} (líder/ADM)</button>
+          ${dados ? `<button class="btn pequeno perigo" data-v27="${tipo}-excluir">Excluir</button>` : ""}
+        </div>` : "")
+      + `</div>`;
+  }
+  function htmlDesafioMissao(tipo) {
+    const dados = tipo === "desafio" ? V.estado.desafio : V.estado.missao;
+    const titulo = tipo === "desafio" ? "🔥 Desafio da semana" : "🕶️ Missão secreta do líder";
+    const feito = tipo === "desafio"
+      ? V.meu.desafioSemana === (dados && dados.semana)
+      : V.meu.missaoSemana === (dados && dados.semana);
+    let corpo;
+    if (!dados || !dados.descricao) {
+      corpo = `<p class="sub">Nada publicado para esta semana ainda.</p>`;
+    } else if (feito) {
+      corpo = `<p class="sub"><strong>${esc(dados.titulo || titulo)}</strong></p>
+        <p class="sub">${esc(dados.descricao)}</p>
+        <p class="sub">✅ Concluído esta semana. Parabéns!</p>`;
+    } else if (tipo === "missao") {
+      corpo = `<p class="sub">O líder deixou uma missão secreta para esta semana,
+          valendo 30 pontos + figurinha especial.</p>
+        <button class="btn claro" data-v27="missao-revelar">🕶️ Revelar minha missão</button>
+        <div id="v27-missao-texto" hidden>
+          <p class="sub" style="margin-top:10px"><strong>${esc(dados.titulo || "Missão secreta")}</strong><br>
+          ${esc(dados.descricao)}</p>
+          <button class="btn" data-v27="missao-concluir">✅ Cumpri a missão!</button>
+        </div>`;
+    } else {
+      corpo = `<p class="sub"><strong>${esc(dados.titulo || "Desafio da semana")}</strong></p>
+        <p class="sub">${esc(dados.descricao)}</p>
+        <p class="sub">Valendo 30 pontos + figurinha especial.</p>
+        <button class="btn" data-v27="desafio-concluir">✅ Concluí o desafio!</button>`;
+    }
+    return `<div class="cartao"><h2>${titulo}</h2>${corpo}`
+      + (ehAdmin() ? `<div class="v27-linha-acoes">
+          <button class="btn pequeno claro" data-v27="${tipo}-editar">${dados ? "Trocar" : "Criar"} (líder/ADM)</button>
+          ${dados ? `<button class="btn pequeno perigo" data-v27="${tipo}-excluir">Excluir</button>` : ""}
+        </div>` : "")
+      + `</div>`;
+  }
+  async function telaDiversao() {
+    abrirTela("diversao", carregandoHtml("Quiz e desafios"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    const versiculos = (V.estado.versiculos && V.estado.versiculos.length)
+      ? V.estado.versiculos
+      : (V.estado.versiculo ? [V.estado.versiculo] : []);
+    const rankingQuiz = (V.usuarios || []).slice()
+      .sort((a, b) => (b.dados.pontos || 0) - (a.dados.pontos || 0)).slice(0, 10);
+    abrirTela("diversao", cabecalho("🎮 Quiz e desafios",
+        "Pontos e figurinhas toda semana", "v2.7")
+      + `<div class="v27-versiculo"><div style="font-size:26px">🎡</div>
+           <p class="texto" id="v27-roleta-texto">${versiculos.length
+             ? "Gire a roleta e receba um versículo para o seu dia."
+             : "O líder ainda não colocou versículos na roleta."}</p>
+           <p class="ref" id="v27-roleta-ref"></p>
+           ${versiculos.length ? `<button type="button" class="btn pequeno" data-v27="roleta"
+             style="margin-top:10px">🎡 Girar a roleta de versículos</button>` : ""}
+         </div>`
+      + htmlPergunta("quiz") + htmlPergunta("quem")
+      + htmlDesafioMissao("desafio") + htmlDesafioMissao("missao")
+      + `<div class="cartao"><h2>🎖️ Medalha por código</h2>
+           <p class="sub">Recebeu um código do líder (em evento, torneio…)? Digite aqui para ganhar a medalha e os pontos.</p>
+           <input class="campo" id="v27-medalha-codigo" placeholder="Ex.: FJU2026"
+             style="text-transform:uppercase">
+           <button class="btn claro" data-v27="medalha-resgatar">Resgatar medalha</button>
+           ${V.meu.medalhas.length ? `<div class="v27-medalhas">${V.meu.medalhas.map(m =>
+             `<span class="v27-medalha">🎖️ ${esc(m)}</span>`).join("")}</div>` : ""}
+         </div>`
+      + `<div class="cartao"><h2>🏅 Ranking de pontos (quiz e desafios)</h2>`
+      + (rankingQuiz.length ? `<div class="v27-ranking">` + rankingQuiz.map((u, i) =>
+          `<div class="v27-item"><span class="pos">${i + 1}º</span>
+             <div class="cresce"><strong>${esc(u.dados.nome || "Sem nome")}</strong>
+               <div class="mini">Nível ${nivelDe(u.dados.pontos || 0).nome}</div></div>
+             <strong>${u.dados.pontos || 0} pts</strong></div>`).join("") + `</div>`
+        : `<p class="sub">Ninguém pontuou ainda. Seja o primeiro!</p>`)
+      + `</div>`);
+    tela.querySelectorAll("[data-v27-pergunta]").forEach(b => {
+      b.onclick = async () => {
+        const [tipo, indice] = b.dataset.v27Pergunta.split(":");
+        const dados = tipo === "quiz" ? V.estado.quiz : V.estado.quemSouEu;
+        const acertou = Number(indice) === dados.correta;
+        if (tipo === "quiz") { V.meu.quizSemana = dados.semana; V.meu.quizAcertou = acertou; }
+        else { V.meu.quemSemana = dados.semana; V.meu.quemAcertou = acertou; }
+        if (acertou) {
+          await premiar(20, "esp:" + tipo + "-" + dados.semana,
+            tipo === "quiz" ? "Resposta certa!" : "Você descobriu quem era!");
+        } else {
+          await salvarMeu();
+          toast("Não foi dessa vez. Semana que vem tem outra! 💪");
+        }
+        telaDiversao();
+      };
+    });
+    const formDesafioMissao = tipo => {
+      const atual = tipo === "desafio" ? V.estado.desafio : V.estado.missao;
+      formV27(tipo === "desafio" ? "Desafio da semana" : "Missão secreta do líder", [
+        { id: "titulo", rotulo: "Título", valor: atual && atual.titulo },
+        { id: "descricao", rotulo: "Descrição", tipo: "textarea", linhas: 3,
+          valor: atual && atual.descricao },
+      ], async v => {
+        if (!v.descricao) { toast("Escreva a descrição."); return; }
+        const dados = { titulo: v.titulo, descricao: v.descricao, semana: semanaAtual() };
+        if (tipo === "desafio") V.estado.desafio = dados; else V.estado.missao = dados;
+        if (await salvarEstado()) { toast("Publicado para esta semana! 🎮"); telaDiversao(); }
+      });
+    };
+    ligarAcoes({
+      "roleta": () => {
+        const texto = tela.querySelector("#v27-roleta-texto");
+        const ref = tela.querySelector("#v27-roleta-ref");
+        let giros = 0;
+        const girar = setInterval(() => {
+          const v = versiculos[Math.floor(Math.random() * versiculos.length)];
+          texto.textContent = "“" + v.texto + "”";
+          ref.textContent = v.ref || "";
+          if (++giros >= 14) {
+            clearInterval(girar);
+            toast("Versículo para você: " + (v.ref || ""));
+          }
+        }, 110);
+        V.timers.push(girar);
+      },
+      "quiz-editar": () => formPergunta("quiz", V.estado.quiz),
+      "quem-editar": () => formPergunta("quem", V.estado.quemSouEu),
+      "quiz-excluir": () => confirmarExcluir("o quiz", async () => {
+        V.estado.quiz = null; if (await salvarEstado()) telaDiversao();
+      }),
+      "quem-excluir": () => confirmarExcluir("o quem sou eu", async () => {
+        V.estado.quemSouEu = null; if (await salvarEstado()) telaDiversao();
+      }),
+      "desafio-editar": () => formDesafioMissao("desafio"),
+      "missao-editar": () => formDesafioMissao("missao"),
+      "desafio-excluir": () => confirmarExcluir("o desafio", async () => {
+        V.estado.desafio = null; if (await salvarEstado()) telaDiversao();
+      }),
+      "missao-excluir": () => confirmarExcluir("a missão", async () => {
+        V.estado.missao = null; if (await salvarEstado()) telaDiversao();
+      }),
+      "desafio-concluir": async () => {
+        V.meu.desafioSemana = V.estado.desafio.semana;
+        await premiar(30, "esp:desafio-" + V.estado.desafio.semana, "Desafio concluído!");
+        telaDiversao();
+      },
+      "missao-revelar": () => {
+        const caixa = tela.querySelector("#v27-missao-texto");
+        if (caixa) caixa.hidden = false;
+      },
+      "missao-concluir": async () => {
+        V.meu.missaoSemana = V.estado.missao.semana;
+        await premiar(30, "esp:missao-" + V.estado.missao.semana, "Missão cumprida!");
+        telaDiversao();
+      },
+      "medalha-resgatar": async () => {
+        const codigo = (tela.querySelector("#v27-medalha-codigo").value || "")
+          .trim().toUpperCase();
+        const medalha = (V.estado.medalhasCodigos || {})[codigo];
+        if (!codigo || !medalha) { toast("Código não encontrado. Confira com o líder."); return; }
+        if (V.meu.medalhas.includes(medalha.titulo)) {
+          toast("Você já tem essa medalha. 🎖️"); return;
+        }
+        V.meu.medalhas.push(medalha.titulo);
+        await premiar(Number(medalha.pontos) || 0, null,
+          "Medalha conquistada: " + medalha.titulo + "!");
+        telaDiversao();
+      },
+    });
+  }
+
+  /* ---------------- álbum de figurinhas, carta do jogador, foto com moldura ---------------- */
+  function catalogoFigurinhas() {
+    const catalogo = (window.MODALIDADES || []).map(m => "mod:" + m.nome);
+    for (const c of V.estado.campeoes || []) catalogo.push("camp:" + c.id);
+    for (const codigo of V.meu.figurinhas) {
+      if (!catalogo.includes(codigo)) catalogo.push(codigo);
+    }
+    return catalogo;
+  }
+  function figurinhaHtml(codigo) {
+    const tenho = V.meu.figurinhas.includes(codigo);
+    const raridade = raridadeDe(codigo);
+    return `<div class="v27-figurinha v27-fig-${tenho ? raridade : "bloqueada"}">
+      <span class="escudo">${tenho ? "🛡️" : "❔"}</span>
+      <strong>${tenho ? esc(tituloFigurinha(codigo)) : "Ainda não tem"}</strong>
+      <span class="raridade">${tenho ? esc(raridade) : "bloqueada"}</span>
+      ${tenho ? `<span class="cod">${esc(codigo)}</span>
+        <button type="button" data-v27-fig-baixar="${esc(codigo)}">Baixar PNG</button>` : ""}
+    </div>`;
+  }
+  async function telaAlbum() {
+    abrirTela("album", carregandoHtml("Álbum de figurinhas"));
+    await carregar();
+    const catalogo = catalogoFigurinhas();
+    const tenho = catalogo.filter(c => V.meu.figurinhas.includes(c)).length;
+    abrirTela("album", cabecalho("🃏 Álbum de figurinhas",
+        "Geradas no seu aparelho — no servidor fica só o código de cada uma", "v2.7")
+      + `<div class="cartao"><h2>Seu álbum: ${tenho} de ${catalogo.length}</h2>
+           <div class="v27-barra"><i style="width:${catalogo.length ? Math.round(tenho * 100 / catalogo.length) : 0}%"></i></div>
+           <p class="sub">Ganhe figurinhas no quiz, quem sou eu, desafio, missão e palpite do campeão.
+             Comuns, raras e douradas, com brilho holográfico. Toque em Baixar PNG para guardar/compartilhar.</p>
+           <div class="v27-album">${catalogo.map(figurinhaHtml).join("")}</div></div>`
+      + `<div class="cartao"><h2>⭐ Carta do jogador</h2>
+           <p class="sub">Sua carta com nível, pontos, figurinhas e medalhas — gerada no aparelho.</p>
+           <label class="rotulo">Sua modalidade</label>
+           <select class="campo" id="v27-carta-modalidade">
+             ${(window.MODALIDADES || []).map(m => `<option>${esc(m.nome)}</option>`).join("")}
+           </select>
+           <button class="btn" data-v27="carta">Gerar e baixar minha carta (PNG)</button>
+           <div id="v27-carta-previa"></div></div>`
+      + `<div class="cartao"><h2>🖼️ Foto com moldura do evento</h2>
+           <p class="sub">Escolha uma foto sua e baixe com a moldura do Esportes FJU.
+             A foto <strong>não sobe</strong> para a central: fica só no seu aparelho.</p>
+           <button class="btn claro" data-v27="moldura">Escolher foto e criar moldura</button>
+           <div id="v27-moldura-previa"></div></div>`);
+    tela.querySelectorAll("[data-v27-fig-baixar]").forEach(b => {
+      b.onclick = () => baixarCanvas(canvasFigurinha(b.dataset.v27FigBaixar),
+        "figurinha-" + b.dataset.v27FigBaixar.replace(/[^a-z0-9]+/gi, "-") + ".png");
+    });
+    ligarAcoes({
+      "carta": () => {
+        const modalidade = tela.querySelector("#v27-carta-modalidade").value;
+        const canvas = canvasCartaJogador(meuNome(), modalidade);
+        const previa = tela.querySelector("#v27-carta-previa");
+        previa.innerHTML = "";
+        canvas.className = "v27-canvas-previa";
+        previa.appendChild(canvas);
+        baixarCanvas(canvas, "carta-do-jogador.png");
+        toast("Carta gerada! ⭐");
+      },
+      "moldura": () => {
+        const input = document.createElement("input");
+        input.type = "file"; input.accept = "image/*";
+        input.onchange = () => {
+          const arquivo = input.files && input.files[0];
+          if (!arquivo) return;
+          const url = URL.createObjectURL(arquivo);
+          const img = new Image();
+          img.onload = () => {
+            URL.revokeObjectURL(url);
+            const c = document.createElement("canvas");
+            c.width = 1080; c.height = 1080;
+            const ctx = c.getContext("2d");
+            fundoGradiente(ctx, 1080, 1080, ["#07502a", "#0b6b34", "#2e9e5b"]);
+            const lado = 880, x = 100, y = 70;
+            const escala = Math.max(lado / img.width, lado / img.height);
+            const w = img.width * escala, h = img.height * escala;
+            ctx.save();
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(x, y, lado, lado, 48);
+            else ctx.rect(x, y, lado, lado);
+            ctx.clip();
+            ctx.drawImage(img, x + (lado - w) / 2, y + (lado - h) / 2, w, h);
+            ctx.restore();
+            ctx.strokeStyle = "#ffd54d"; ctx.lineWidth = 10;
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(x, y, lado, lado, 48);
+            else ctx.rect(x, y, lado, lado);
+            ctx.stroke();
+            textoCentrado(ctx, "ESPORTES FJU • " + regiaoNome().toUpperCase(),
+              540, 1012, "900 44px system-ui,sans-serif", "#ffffff", 980);
+            const previa = tela.querySelector("#v27-moldura-previa");
+            previa.innerHTML = "";
+            c.className = "v27-canvas-previa";
+            previa.appendChild(c);
+            baixarCanvas(c, "foto-moldura-fju.png");
+            toast("Foto com moldura gerada no seu aparelho! 🖼️");
+          };
+          img.onerror = () => toast("Não consegui ler essa foto.");
+          img.src = url;
+        };
+        input.click();
+      },
+    });
+  }
+
+  /* ---------------- perfil do jogador + tabela de pontos do ano ---------------- */
+  async function telaPerfil() {
+    abrirTela("perfil", carregandoHtml("Meu perfil"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    const nivel = nivelDe(V.meu.pontos || 0);
+    const minhaPresenca = Object.values(V.estado.presencas || {})
+      .find(p => norm(p.nome) === norm(meuNome()));
+    const diasPresenca = minhaPresenca ? minhaPresenca.dias || [] : [];
+    const tabela = (V.usuarios || []).slice()
+      .sort((a, b) => (b.dados.pontos || 0) - (a.dados.pontos || 0));
+    abrirTela("perfil", cabecalho("⭐ Perfil do jogador",
+        "Pontos, nível, medalhas e presenças", "v2.7")
+      + `<div class="cartao" style="text-align:center">
+           <div class="avatar" style="width:84px;height:84px;font-size:36px;margin:0 auto">
+             ${S.perfil && S.perfil.fotoPerfil
+               ? `<img src="data:image/jpeg;base64,${S.perfil.fotoPerfil}" alt="">`
+               : esc((meuNome() || "?").trim()[0].toUpperCase())}</div>
+           <h2 style="margin-top:10px">${esc(meuNome())}</h2>
+           <p class="sub">${esc(regiaoNome())}</p>
+           <p><span class="v27-selo-nivel ${nivel.classe}">Nível ${nivel.nome}</span></p>
+           <p style="font-size:40px;font-weight:900;color:var(--verde-escuro)">${V.meu.pontos || 0} pontos</p>
+           ${nivel.falta ? `<p class="sub">Faltam ${nivel.falta} pontos para o nível ${nivel.proximo}</p>
+             <div class="v27-barra"><i style="width:${Math.min(100, Math.round((V.meu.pontos || 0) * 100 / (nivel.nome === "Bronze" ? 100 : 300)))}%"></i></div>`
+             : `<p class="sub">Nível máximo! 🏆</p>`}
+           <p class="sub">🃏 ${V.meu.figurinhas.length} figurinha(s) • 🎖️ ${V.meu.medalhas.length} medalha(s)
+             • ✅ ${diasPresenca.length} presença(s) registrada(s)</p>
+           ${V.meu.medalhas.length ? `<div class="v27-medalhas" style="justify-content:center">
+             ${V.meu.medalhas.map(m => `<span class="v27-medalha">🎖️ ${esc(m)}</span>`).join("")}</div>` : ""}
+           ${diasPresenca.length ? `<p class="sub">Dias de presença: ${
+             diasPresenca.slice().sort().map(dataBR).join(", ")}</p>` : ""}
+           <div class="v27-linha-acoes" style="justify-content:center">
+             <button class="btn pequeno claro" data-v27-ir="album">Meu álbum</button>
+             <button class="btn pequeno claro" data-v27-ir="diversao">Ganhar pontos</button>
+             <button class="btn pequeno claro" data-v27="escuro">${LS.get("v27Escuro", false) ? "☀️ Modo claro" : "🌙 Modo escuro"}</button>
+           </div></div>`
+      + `<div class="cartao"><h2>📊 Tabela de pontos do ano (${new Date().getFullYear()})</h2>
+           <div class="v27-aviso">⚠️ A tabela de pontos <strong>zera todo ano em janeiro</strong>,
+             para todo mundo começar junto de novo.</div>`
+      + (tabela.length ? `<div class="v27-ranking">` + tabela.slice(0, 30).map((u, i) =>
+          `<div class="v27-item"><span class="pos">${i + 1}º</span>
+             <div class="cresce"><strong>${esc(u.dados.nome || "Sem nome")}${u.uid === uid() ? " (você)" : ""}</strong>
+               <div class="mini"><span class="v27-selo-nivel ${nivelDe(u.dados.pontos || 0).classe}">
+                 ${nivelDe(u.dados.pontos || 0).nome}</span></div></div>
+             <strong>${u.dados.pontos || 0} pts</strong></div>`).join("") + `</div>`
+        : `<p class="sub">Ninguém pontuou ainda neste ano.</p>`)
+      + `</div>`);
+    ligarAtalhos(tela);
+    ligarAcoes({ "escuro": () => {
+      LS.set("v27Escuro", !LS.get("v27Escuro", false));
+      aplicarEscuro(); telaPerfil();
+    } });
+  }
+
+  /* ---------------- uniforme e escalação ---------------- */
+  async function telaTime() {
+    abrirTela("time", carregandoHtml("Uniforme e escalação"));
+    await carregar();
+    const modalidades = (window.MODALIDADES || []).map(m => m.nome)
+      .filter(nome => (V.estado.uniforme || {})[nome] || (V.estado.escalacao || {})[nome]);
+    const mostrar = modalidades.length ? modalidades : ["Futsal"];
+    abrirTela("time", cabecalho("👕 Uniforme e escalação",
+        "Cor, escudo e quem entra em campo", "v2.7")
+      + mostrar.map(nome => {
+          const u = (V.estado.uniforme || {})[nome] || {};
+          const escalacao = (V.estado.escalacao || {})[nome] || [];
+          return `<div class="cartao"><h2>${esc(nome)}</h2>
+            <div class="v27-uniforme">
+              <div class="v27-camisa" style="background:linear-gradient(150deg,${esc(u.cor1 || "#0b6b34")},${esc(u.cor2 || "#2e9e5b")})">👕</div>
+              <div><strong>Uniforme</strong>
+                <div class="mini" style="color:var(--cinza)">Cor principal ${esc(u.cor1 || "verde")}
+                  • detalhe ${esc(u.cor2 || "verde claro")}${u.escudo ? " • escudo " + esc(u.escudo) : ""}</div></div>
+            </div>
+            ${escalacao.length ? `<h2 style="margin-top:14px">Escalação</h2>
+              <ol class="v27-escalacao">${escalacao.map((jogador, i) =>
+                `<li><span class="num">${i + 1}</span><span>${esc(jogador)}</span></li>`).join("")}</ol>`
+              : `<p class="sub" style="margin-top:10px">Escalação ainda não publicada.</p>`}
+            ${ehAdmin() ? `<button class="btn claro" data-v27="time-editar" data-id="${esc(nome)}">
+              Editar uniforme e escalação de ${esc(nome)}</button>` : ""}
+          </div>`;
+        }).join("")
+      + (ehAdmin() ? `<div class="cartao"><h2>Outra modalidade</h2>
+           <button class="btn" data-v27="time-outra">＋ Uniforme/escalação de outra modalidade</button></div>` : ""));
+    const editar = nome => {
+      const u = (V.estado.uniforme || {})[nome] || {};
+      formV27("Uniforme e escalação — " + nome, [
+        { id: "cor1", rotulo: "Cor principal do uniforme", tipo: "color", valor: u.cor1 || "#0b6b34" },
+        { id: "cor2", rotulo: "Cor do detalhe", tipo: "color", valor: u.cor2 || "#ffd54d" },
+        { id: "escudo", rotulo: "Texto/sigla do escudo", valor: u.escudo || "" },
+        { id: "escalacao", rotulo: "Escalação (um jogador por linha, na ordem)", tipo: "textarea",
+          linhas: 7, valor: ((V.estado.escalacao || {})[nome] || []).join("\n") },
+      ], async v => {
+        V.estado.uniforme[nome] = { cor1: v.cor1, cor2: v.cor2, escudo: v.escudo };
+        V.estado.escalacao[nome] = v.escalacao.split("\n").map(x => x.trim()).filter(Boolean);
+        if (await salvarEstado()) { toast("Uniforme e escalação salvos! 👕"); telaTime(); }
+      });
+    };
+    ligarAcoes({
+      "time-editar": nome => editar(nome),
+      "time-outra": () => formV27("Qual modalidade?", [
+        { id: "modalidade", rotulo: "Modalidade", tipo: "select",
+          opcoes: (window.MODALIDADES || []).map(m => m.nome) },
+      ], v => editar(v.modalidade)),
+    });
+  }
+
+  /* ---------------- regiões, falar com o líder, convite QR ---------------- */
+  function linkConvite() {
+    return location.origin + location.pathname + "?regiao=" + encodeURIComponent(regiaoId());
+  }
+  async function telaRegioes() {
+    abrirTela("regioes", carregandoHtml("Regiões e convite"));
+    await carregar();
+    let regioes = [];
+    try {
+      const cfg = await dbGet("config/app");
+      regioes = (cfg && cfg.regioes) || [];
+    } catch (e) { regioes = []; }
+    if (!regioes.length && regiaoId()) regioes = [{ id: regiaoId(), nome: regiaoNome() }];
+    const whatsLider = String(V.estado.liderWhats || (S.regiao && S.regiao.liderWhats) || "")
+      .replace(/\D/g, "");
+    const grupo = typeof normalizarLinkGrupoWhatsApp === "function"
+      ? normalizarLinkGrupoWhatsApp(S.regiao && S.regiao.linkWhatsApp) : "";
+    const link = linkConvite();
+    abrirTela("regioes", cabecalho("🗺️ Regiões ativas e convite",
+        "Onde o Esportes FJU está acontecendo", "v2.7")
+      + `<div class="cartao"><h2>🗺️ Mapa das regiões ativas</h2>
+           <p class="sub">${regioes.length} região(ões) ativa(s) no Esportes FJU.
+             A sua está destacada.</p>
+           <div class="v27-regioes">${regioes.map(r =>
+             `<div class="v27-regiao ${r.id === regiaoId() ? "atual" : ""}">
+                <div class="pin">📍</div><strong>${esc(r.nome)}</strong>
+                <span>${r.id === regiaoId() ? "você está aqui" : "região ativa"}</span></div>`).join("")}
+           </div></div>`
+      + `<div class="cartao"><h2>💬 Falar com o líder no WhatsApp</h2>
+           ${whatsLider ? `<a class="btn" style="text-decoration:none" target="_blank" rel="noopener noreferrer"
+               href="https://wa.me/${esc(typeof whatsappDigitos === "function" ? whatsappDigitos(whatsLider) : whatsLider)}?text=${encodeURIComponent("Olá! Sou do Esportes FJU (" + regiaoNome() + ") e preciso falar com o líder.")}">
+               Chamar o líder no WhatsApp</a>`
+             : grupo ? `<p class="sub">O número direto do líder ainda não foi cadastrado;
+                 fale pelo grupo da região:</p>
+               <a class="btn" style="text-decoration:none" target="_blank" rel="noopener noreferrer"
+                 href="${esc(grupo)}">Entrar no grupo do WhatsApp</a>`
+             : `<p class="sub">O líder ainda não cadastrou o WhatsApp nem o grupo da região.</p>`}
+           ${ehAdmin() ? `<button class="btn branco" data-v27="lider-whats">
+             ${whatsLider ? "Trocar" : "Cadastrar"} WhatsApp do líder (líder/ADM)</button>` : ""}
+         </div>`
+      + `<div class="cartao" style="text-align:center"><h2>📲 Convite com QR Code</h2>
+           <p class="sub">Mostre este código para um amigo entrar no Esportes FJU da sua região,
+             ou compartilhe o link.</p>
+           <div id="v27-qr-caixa"></div>
+           <p class="v27-codigo" style="font-size:15px">${esc(link)}</p>
+           <div class="v27-linha-acoes" style="justify-content:center">
+             <button class="btn pequeno claro" data-v27="convite-copiar">Copiar link</button>
+             <button class="btn pequeno claro" data-v27="convite-compartilhar">Compartilhar</button>
+             <button class="btn pequeno claro" data-v27="convite-baixar">Baixar QR (PNG)</button>
+           </div></div>`);
+    const canvasQr = qrCanvas(link, 520);
+    const caixaQr = tela.querySelector("#v27-qr-caixa");
+    if (canvasQr && caixaQr) {
+      canvasQr.className = "v27-qr";
+      caixaQr.appendChild(canvasQr);
+    } else if (caixaQr) {
+      caixaQr.innerHTML = `<p class="sub">Link comprido demais para o QR: use o botão Copiar link.</p>`;
+    }
+    ligarAcoes({
+      "lider-whats": () => formV27("WhatsApp do líder", [
+        { id: "numero", rotulo: "Número com DDD (só números)", valor: whatsLider,
+          placeholder: "83999990000" },
+      ], async v => {
+        V.estado.liderWhats = v.numero.replace(/\D/g, "");
+        if (await salvarEstado()) { toast("WhatsApp do líder salvo! 💬"); telaRegioes(); }
+      }),
+      "convite-copiar": () => {
+        if (typeof copiarTextoSite === "function") copiarTextoSite(link);
+        else if (navigator.clipboard) navigator.clipboard.writeText(link).then(() => toast("Copiado!"));
+      },
+      "convite-compartilhar": async () => {
+        const dados = { title: "Esportes FJU", text: "Vem pro Esportes FJU da nossa região!", url: link };
+        if (navigator.share) { try { await navigator.share(dados); } catch (e) { /* cancelou */ } }
+        else if (typeof copiarTextoSite === "function") copiarTextoSite(link);
+      },
+      "convite-baixar": () => {
+        if (canvasQr) baixarCanvas(canvasQr, "qr-convite-fju.png");
+        else toast("QR indisponível para este link.");
+      },
+    });
+  }
+
+  /* ---------------- torneio ao vivo (torneiosPublicos) ---------------- */
+  function lerTorneioPublico(doc) {
+    let canonico = null;
+    try {
+      canonico = typeof doc.estado === "string" ? JSON.parse(doc.estado) : doc.estado;
+    } catch (e) { canonico = null; }
+    if (!canonico) return null;
+    const times = {};
+    for (const t of canonico.times || []) times[t.id] = t;
+    const chaves = [];
+    for (const [chave, c] of Object.entries(canonico.chaves || {})) {
+      const [modalidade, genero] = chave.split("|");
+      const porRodada = new Map();
+      for (const p of c.partidas || []) {
+        const rodada = Number(p.rodada) || 1;
+        if (!porRodada.has(rodada)) porRodada.set(rodada, []);
+        porRodada.get(rodada).push(p);
+      }
+      chaves.push({
+        modalidade, genero: genero || "masculino",
+        rodadas: [...porRodada.keys()].sort((a, b) => a - b)
+          .map(r => ({ numero: r, partidas: porRodada.get(r) })),
+        campeao: c.campeao || "",
+      });
+    }
+    return { uid: doc.uid || doc._id, regiaoNome: doc.regiaoNome || "",
+      atualizadoEm: doc.atualizadoEm || 0, times, chaves, canonico };
+  }
+  async function carregarTorneiosPublicos() {
+    try {
+      const docs = await dbList("torneiosPublicos");
+      V.torneios = docs.map(lerTorneioPublico).filter(Boolean)
+        .sort((a, b) => (b.atualizadoEm || 0) - (a.atualizadoEm || 0));
+    } catch (e) { V.torneios = V.torneios || []; }
+    if (!V.torneioSel && V.torneios.length) V.torneioSel = V.torneios[0].uid;
+    return V.torneios;
+  }
+  const nomeTimeTorneio = (torneio, id) =>
+    (torneio.times[id] && torneio.times[id].nome) || id || "—";
+  function htmlChaveamento(torneio) {
+    if (!torneio || !torneio.chaves.length) {
+      return `<p class="sub">Nenhum chaveamento publicado ainda. Quando o organizador
+        sortear os confrontos, eles aparecem aqui para todas as regiões acompanharem.</p>`;
+    }
+    return torneio.chaves.map(chave => {
+      const campeao = chave.campeao ? nomeTimeTorneio(torneio, chave.campeao) : "";
+      return `<h2 style="margin-top:16px">${esc(chave.modalidade)} — ${esc(rotuloGenero(chave.genero))}</h2>`
+        + chave.rodadas.map(rodada =>
+          `<p class="sub" style="margin-top:10px"><strong>${rodada.numero}ª rodada</strong></p>`
+          + rodada.partidas.map(p => {
+            const a = nomeTimeTorneio(torneio, p.a);
+            const b = p.b ? nomeTimeTorneio(torneio, p.b) : (p.folga ? "folga (avança direto)" : "aguardando");
+            const placar = (p.placarA !== undefined && p.placarA !== null && p.placarA !== "")
+              ? ` <span class="placar-num">${esc(p.placarA)} x ${esc(p.placarB)}</span>` : "";
+            return `<div class="v27-confronto">
+              <div class="linha ${p.vencedor && p.vencedor === p.a ? "venceu" : ""}">
+                <span>${esc(a)}${p.repescagem ? "" : ""}</span>
+                <span>${p.vencedor === p.a ? "✅ venceu" : ""}${placar}</span></div>
+              <div class="linha ${p.vencedor && p.b && p.vencedor === p.b ? "venceu" : ""}">
+                <span>${esc(b)}${p.repescagem ? " (repescagem)" : ""}</span>
+                <span>${p.b && p.vencedor === p.b ? "✅ venceu" : ""}</span></div>
+            </div>`;
+          }).join("")).join("")
+        + (campeao ? `<div class="v27-campeaobox"><div style="font-size:44px">🏆</div>
+            <strong style="font-size:22px">CAMPEÃO: ${esc(campeao.toUpperCase())}</strong>
+            <div>${esc(chave.modalidade)} ${esc(rotuloGenero(chave.genero))}</div></div>` : "");
+    }).join("");
+  }
+  function canvasChaveamento(torneio) {
+    const linhas = [];
+    for (const chave of torneio.chaves) {
+      linhas.push({ texto: chave.modalidade + " — " + rotuloGenero(chave.genero), titulo: true });
+      for (const rodada of chave.rodadas) {
+        linhas.push({ texto: rodada.numero + "ª rodada", sub: true });
+        for (const p of rodada.partidas) {
+          const placar = (p.placarA !== undefined && p.placarA !== null && p.placarA !== "")
+            ? "  (" + p.placarA + " x " + p.placarB + ")" : "";
+          const vencedor = p.vencedor ? "  → venceu: " + nomeTimeTorneio(torneio, p.vencedor) : "";
+          linhas.push({ texto: nomeTimeTorneio(torneio, p.a) + "  x  "
+            + (p.b ? nomeTimeTorneio(torneio, p.b) : "folga") + placar + vencedor });
+        }
+      }
+      if (chave.campeao) linhas.push({ texto: "🏆 CAMPEÃO: " + nomeTimeTorneio(torneio, chave.campeao), titulo: true });
+    }
+    const altura = 240 + Math.max(1, linhas.length) * 52 + 60;
+    const c = document.createElement("canvas");
+    c.width = 1080; c.height = altura;
+    const ctx = c.getContext("2d");
+    fundoGradiente(ctx, 1080, altura, ["#07502a", "#0b6b34", "#2e9e5b"]);
+    textoCentrado(ctx, "🏆 CHAVEAMENTO DO TORNEIO", 540, 84, "900 52px system-ui,sans-serif", "#ffffff", 1000);
+    textoCentrado(ctx, "Esportes FJU" + (torneio.regiaoNome ? " — " + torneio.regiaoNome : ""),
+      540, 148, "600 36px system-ui,sans-serif", "#d9f5e3", 1000);
+    let y = 230;
+    for (const linha of linhas) {
+      textoCentrado(ctx, linha.texto, 540, y,
+        linha.titulo ? "900 44px system-ui,sans-serif"
+          : linha.sub ? "800 34px system-ui,sans-serif" : "600 36px system-ui,sans-serif",
+        linha.titulo ? "#ffd54d" : "#ffffff", 1000);
+      y += 52;
+    }
+    return c;
+  }
+  async function telaTorneioVivo(manterSelecao) {
+    abrirTela("torneio", carregandoHtml("Torneio ao vivo"));
+    await carregar();
+    await carregarTorneiosPublicos();
+    const torneio = (V.torneios || []).find(t => t.uid === V.torneioSel)
+      || (V.torneios || [])[0] || null;
+    const meuTorneioLocal = typeof estadoTorneio === "function" ? estadoTorneio() : null;
+    const temLocal = !!(meuTorneioLocal && ((meuTorneioLocal.times || []).length
+      || Object.keys(meuTorneioLocal.chaves || {}).length));
+    abrirTela("torneio", cabecalho("🏆 Torneio ao vivo",
+        "Todas as regiões acompanham — atualiza sozinho a cada 30 segundos", "AO VIVO")
+      + `<div class="cartao"><h2>📺 Acompanhar o torneio</h2>
+           ${(V.torneios || []).length > 1 ? `<label class="rotulo">Torneio de qual região/organizador?</label>
+             <select class="campo" id="v27-torneio-sel">${V.torneios.map(t =>
+               `<option value="${esc(t.uid)}" ${torneio && t.uid === torneio.uid ? "selected" : ""}>
+                 ${esc(t.regiaoNome || "Torneio")} — atualizado ${esc(new Date(t.atualizadoEm).toLocaleString("pt-BR"))}</option>`).join("")}
+             </select>` : ""}
+           <p class="sub">${torneio
+             ? "Organizado por " + esc(torneio.regiaoNome || "outra região")
+               + " • última atualização: " + esc(new Date(torneio.atualizadoEm).toLocaleString("pt-BR"))
+             : "Nenhum torneio público no momento."}</p>
+           <div id="v27-chaveamento">${htmlChaveamento(torneio)}</div>
+           <div class="v27-linha-acoes">
+             <button class="btn pequeno claro" data-v27="torneio-atualizar">🔄 Atualizar agora</button>
+             ${torneio ? `<button class="btn pequeno claro" data-v27="chave-imagem">🖼️ Chaveamento como imagem</button>
+             <button class="btn pequeno claro" data-v27="sorteio">🎲 Sorteio ao vivo</button>
+             <button class="btn pequeno claro" data-v27="telao">📺 Modo telão</button>` : ""}
+           </div>
+           <div id="v27-chave-previa"></div>
+         </div>`
+      + (temLocal ? `<div class="cartao"><h2>📡 Publicar meu torneio</h2>
+           <p class="sub">Você tem um torneio neste aparelho. Publique o espelho público
+             (sem contatos) para todas as regiões acompanharem ao vivo.</p>
+           <button class="btn" data-v27="torneio-publicar">Publicar/atualizar torneio público</button></div>` : ""));
+    const sel = tela.querySelector("#v27-torneio-sel");
+    if (sel) sel.onchange = () => { V.torneioSel = sel.value; telaTorneioVivo(true); };
+    /* atualização automática a cada 30 s enquanto a tela estiver aberta */
+    V.timers.push(setInterval(async () => {
+      if (V.telaV27 !== "torneio") return;
+      await carregarTorneiosPublicos();
+      const atual = (V.torneios || []).find(t => t.uid === V.torneioSel) || (V.torneios || [])[0];
+      const caixa = tela.querySelector("#v27-chaveamento");
+      if (caixa && atual) caixa.innerHTML = htmlChaveamento(atual);
+    }, 30000));
+    ligarAcoes({
+      "torneio-atualizar": () => telaTorneioVivo(true),
+      "chave-imagem": () => {
+        if (!torneio) return;
+        const canvas = canvasChaveamento(torneio);
+        const previa = tela.querySelector("#v27-chave-previa");
+        previa.innerHTML = "";
+        canvas.className = "v27-canvas-previa";
+        previa.appendChild(canvas);
+        baixarCanvas(canvas, "chaveamento-torneio.png");
+        toast("Imagem do chaveamento gerada — compartilhe no WhatsApp/status! 🖼️");
+      },
+      "sorteio": () => telaSorteio(torneio),
+      "telao": () => abrirTelao(torneio),
+      "torneio-publicar": async () => {
+        try {
+          const canonico = siteParaCanonicoTorneio(estadoTorneio());
+          await dbSet(`torneiosPublicos/${uid()}`, {
+            uid: uid(), regiaoId: regiaoId(), regiaoNome: regiaoNome(),
+            estado: JSON.stringify(canonico), atualizadoEm: Date.now(),
+          });
+          V.torneioSel = uid();
+          toast("Torneio publicado para todas as regiões acompanharem! 📡");
+          telaTorneioVivo(true);
+        } catch (e) { toast("Não consegui publicar agora. Confira a internet."); }
+      },
+    });
+  }
+  function telaSorteio(torneio) {
+    if (!torneio) return;
+    const confrontos = [];
+    for (const chave of torneio.chaves) {
+      const primeira = chave.rodadas[0];
+      if (!primeira) continue;
+      for (const p of primeira.partidas) {
+        confrontos.push({ modalidade: chave.modalidade + " " + rotuloGenero(chave.genero),
+          a: nomeTimeTorneio(torneio, p.a),
+          b: p.b ? nomeTimeTorneio(torneio, p.b) : "folga (avança direto)" });
+      }
+    }
+    abrirTela("sorteio", cabecalho("🎲 Sorteio ao vivo",
+        "Revelando os confrontos da primeira rodada", "AO VIVO")
+      + `<div class="cartao" style="text-align:center">
+           <p class="sub" id="v27-sorteio-info">${confrontos.length
+             ? confrontos.length + " confronto(s) para revelar" : "Nenhum confronto sorteado ainda."}</p>
+           <div class="v27-sorteio-nome" id="v27-sorteio-nome">🎲</div>
+           <div id="v27-sorteio-lista"></div>
+           ${confrontos.length ? `<button class="btn" data-v27="sortear">🎲 Revelar próximo confronto</button>` : ""}
+           <button class="btn branco" data-v27="voltar-torneio">Voltar ao torneio ao vivo</button>
+         </div>`);
+    let indice = 0;
+    const nomes = [...new Set(confrontos.flatMap(c => [c.a, c.b]))];
+    ligarAcoes({
+      "voltar-torneio": () => telaTorneioVivo(true),
+      "sortear": (id, botao) => {
+        if (indice >= confrontos.length) return;
+        botao.disabled = true;
+        const caixa = tela.querySelector("#v27-sorteio-nome");
+        caixa.classList.remove("revelado");
+        let giros = 0;
+        const girar = setInterval(() => {
+          caixa.textContent = nomes[Math.floor(Math.random() * nomes.length)] + "  x  "
+            + nomes[Math.floor(Math.random() * nomes.length)];
+          if (++giros >= 16) {
+            clearInterval(girar);
+            const c = confrontos[indice++];
+            caixa.textContent = c.a + "  x  " + c.b;
+            caixa.classList.add("revelado");
+            tela.querySelector("#v27-sorteio-lista").innerHTML +=
+              `<div class="v27-confronto"><div class="linha"><span>${esc(c.a)}</span><span>x</span><span>${esc(c.b)}</span></div>
+                 <div class="mini" style="color:var(--cinza)">${esc(c.modalidade)}</div></div>`;
+            tela.querySelector("#v27-sorteio-info").textContent =
+              indice >= confrontos.length ? "Sorteio revelado! Boa sorte a todos! 🏆"
+                : "Faltam " + (confrontos.length - indice) + " confronto(s)";
+            botao.disabled = indice >= confrontos.length;
+            botao.textContent = indice >= confrontos.length ? "🎲 Sorteio completo" : "🎲 Revelar próximo confronto";
+          }
+        }, 90);
+        V.timers.push(girar);
+      },
+    });
+  }
+  function abrirTelao(torneio) {
+    if (!torneio) return;
+    const antigo = document.querySelector("#v27-telao");
+    if (antigo) antigo.remove();
+    const caixa = document.createElement("div");
+    caixa.id = "v27-telao";
+    const desenhar = t => {
+      caixa.innerHTML = `<button type="button" class="fechar" id="v27-telao-fechar">✕ Sair do telão</button>
+        <h1>🏆 Esportes FJU — Torneio ao vivo</h1>
+        <p class="sub">${esc(t.regiaoNome || "")} • atualizado ${esc(new Date(t.atualizadoEm).toLocaleTimeString("pt-BR"))}</p>`
+        + htmlChaveamento(t);
+      caixa.querySelector("#v27-telao-fechar").onclick = fechar;
+    };
+    const fechar = () => {
+      caixa.remove();
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    };
+    desenhar(torneio);
+    document.body.appendChild(caixa);
+    if (caixa.requestFullscreen) caixa.requestFullscreen().catch(() => {});
+    const timer = setInterval(async () => {
+      if (!document.body.contains(caixa)) { clearInterval(timer); return; }
+      await carregarTorneiosPublicos();
+      const atual = (V.torneios || []).find(t => t.uid === torneio.uid) || torneio;
+      desenhar(atual);
+    }, 30000);
+    V.timers.push(timer);
+  }
+
+  /* ---------------- área v2.7 do líder/ADM ---------------- */
+  async function exportarContatos(formato) {
+    const modalidadeFiltro = tela.querySelector("#v27-export-modalidade").value;
+    const times = await dbList(`regioes/${regiaoId()}/times`).catch(() => []);
+    const contatos = [];
+    for (const t of times) {
+      if (modalidadeFiltro && t.modalidade !== modalidadeFiltro) continue;
+      const pessoas = [];
+      if (t.capitao && t.capitao.nome) pessoas.push(Object.assign({}, t.capitao, { papel: "Capitão" }));
+      for (const j of t.jogadores || []) pessoas.push(Object.assign({}, j, { papel: "Jogador" }));
+      for (const p of pessoas) {
+        contatos.push({ nome: p.nome, whats: p.whats || "", idade: p.idade || "",
+          igreja: p.igreja || "", modalidade: t.modalidade || "",
+          genero: rotuloGenero(t.genero), time: t.nomeTime || "", papel: p.papel });
+      }
+    }
+    if (!contatos.length) { toast("Nenhum contato encontrado para exportar."); return; }
+    if (formato === "csv") {
+      const escapar = v => '"' + String(v === undefined ? "" : v).replace(/"/g, '""') + '"';
+      const linhas = [["Nome", "WhatsApp", "Idade", "Igreja", "Modalidade", "Gênero", "Time", "Papel"]
+        .map(escapar).join(";")]
+        .concat(contatos.map(c => [c.nome, c.whats, c.idade, c.igreja,
+          c.modalidade, c.genero, c.time, c.papel].map(escapar).join(";")));
+      baixarArquivo("contatos-fju.csv", "﻿" + linhas.join("\r\n"), "text/csv;charset=utf-8");
+    } else {
+      const vcards = contatos.map(c => [
+        "BEGIN:VCARD", "VERSION:3.0",
+        "FN:" + c.nome,
+        c.whats ? "TEL;TYPE=CELL:+" + (typeof whatsappDigitos === "function"
+          ? whatsappDigitos(c.whats) : c.whats.replace(/\D/g, "")) : "",
+        "NOTE:Esportes FJU " + c.modalidade + " " + c.genero
+          + (c.time ? " - " + c.time : "") + " (" + c.papel + ")",
+        "END:VCARD",
+      ].filter(Boolean).join("\r\n")).join("\r\n");
+      baixarArquivo("contatos-fju.vcf", vcards, "text/vcard;charset=utf-8");
+    }
+    toast(contatos.length + " contato(s) exportados! 📇");
+  }
+  async function telaAdminV27() {
+    abrirTela("admin", carregandoHtml("Área v2.7 do líder"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    if (!ehAdmin()) {
+      abrirTela("admin", cabecalho("🛠️ Área v2.7 do líder", "Só líder/ADM/dono")
+        + `<div class="cartao"><p class="sub">Entre como líder ou ADM (engrenagem ADM no topo)
+             para usar esta área.</p></div>`);
+      return;
+    }
+    const avaliacoes = (V.usuarios || []).map(u => u.dados.avaliacao).filter(a => a > 0);
+    const media = avaliacoes.length
+      ? (avaliacoes.reduce((a, b) => a + b, 0) / avaliacoes.length) : 0;
+    const pendentesMural = (V.usuarios || []).filter(u => u.dados.muralPendente).length;
+    const pendentesEspera = (V.usuarios || []).filter(u => u.dados.espera).length;
+    const codigos = Object.entries(V.estado.medalhasCodigos || {});
+    abrirTela("admin", cabecalho("🛠️ Área v2.7 do líder",
+        "Configurações das novidades da região", "ADM")
+      + `<div class="cartao"><h2>📌 Resumo rápido</h2>
+           <p class="sub">⭐ Satisfação: ${avaliacoes.length
+             ? media.toFixed(1).replace(".", ",") + " de 5 (" + avaliacoes.length + " avaliação(ões))"
+             : "sem avaliações ainda"}<br>
+             💬 Recados aguardando aprovação: ${pendentesMural} (veja no Mural)<br>
+             ⏳ Pedidos de lista de espera: ${pendentesEspera} (veja em Eventos)<br>
+             👥 Pessoas com documento v2.7: ${(V.usuarios || []).length}</p>
+           <div class="v27-linha-acoes">
+             <button class="btn pequeno claro" data-v27-ir="mural">Mural/aprovações</button>
+             <button class="btn pequeno claro" data-v27-ir="presenca">Presença</button>
+             <button class="btn pequeno claro" data-v27-ir="eventos">Eventos/espera</button>
+           </div></div>`
+      + `<div class="cartao"><h2>📖 Versículo da semana e roleta</h2>
+           <p class="sub">${V.estado.versiculo
+             ? "Atual: “" + esc(V.estado.versiculo.texto) + "” (" + esc(V.estado.versiculo.ref || "") + ")"
+             : "Nenhum versículo publicado."}
+             Roleta com ${(V.estado.versiculos || []).length} versículo(s).</p>
+           <button class="btn claro" data-v27="versiculo">Editar versículo e roleta</button></div>`
+      + `<div class="cartao"><h2>🏆 Data do torneio (contagem regressiva)</h2>
+           <p class="sub">${V.estado.torneioData
+             ? "Torneio em " + esc(new Date(V.estado.torneioData).toLocaleString("pt-BR"))
+             : "Nenhuma data definida: a contagem não aparece na tela inicial."}</p>
+           <div class="v27-linha-acoes">
+             <button class="btn pequeno claro" data-v27="torneio-data">Definir data e hora</button>
+             ${V.estado.torneioData ? `<button class="btn pequeno perigo" data-v27="torneio-data-remover">Remover</button>` : ""}
+           </div></div>`
+      + `<div class="cartao"><h2>🎖️ Medalhas por código</h2>
+           <p class="sub">Crie um código, entregue para quem participou e a pessoa resgata
+             a medalha + pontos em Quiz e desafios.</p>`
+      + (codigos.length ? codigos.map(([codigo, m]) =>
+          `<div class="v27-item"><div class="cresce">
+             <strong class="v27-codigo" style="font-size:18px">${esc(codigo)}</strong>
+             <div class="mini">🎖️ ${esc(m.titulo)} • ${esc(m.pontos)} pontos</div></div>
+             <button class="btn pequeno perigo" data-v27="medalha-excluir" data-id="${esc(codigo)}">Apagar</button></div>`).join("")
+        : `<p class="sub">Nenhum código criado ainda.</p>`)
+      + `<button class="btn" data-v27="medalha-nova">＋ Criar código de medalha</button></div>`
+      + `<div class="cartao"><h2>📇 Exportar contatos/WhatsApps</h2>
+           <p class="sub">Baixa os contatos dos inscritos de uma modalidade (ou de todas)
+             em CSV (planilha) ou vCard (agenda do celular).</p>
+           <label class="rotulo">Modalidade</label>
+           <select class="campo" id="v27-export-modalidade">
+             <option value="">Todas as modalidades</option>
+             ${(window.MODALIDADES || []).map(m => `<option>${esc(m.nome)}</option>`).join("")}
+           </select>
+           <div class="v27-linha-acoes">
+             <button class="btn pequeno" data-v27="exportar-csv">Baixar CSV</button>
+             <button class="btn pequeno claro" data-v27="exportar-vcard">Baixar vCard</button>
+           </div></div>`
+      + `<div class="cartao"><h2>🧹 Limpezas automáticas</h2>
+           <p class="sub">Galeria: fotos apagadas após 30 dias (com aviso na galeria).<br>
+             Campeões: histórico apagado após 1 ano (com aviso).<br>
+             Tabela de pontos: zera em janeiro (com aviso).<br>
+             A limpeza roda quando o líder/ADM abre o site.</p></div>`);
+    ligarAtalhos(tela);
+    ligarAcoes({
+      "versiculo": () => formV27("Versículo da semana e roleta", [
+        { id: "texto", rotulo: "Versículo da semana", tipo: "textarea", linhas: 2,
+          valor: V.estado.versiculo && V.estado.versiculo.texto },
+        { id: "ref", rotulo: "Referência (ex.: Salmos 28:7)",
+          valor: V.estado.versiculo && V.estado.versiculo.ref },
+        { id: "roleta", rotulo: "Roleta: um versículo por linha — texto | referência",
+          tipo: "textarea", linhas: 6,
+          valor: (V.estado.versiculos || []).map(v => v.texto + " | " + (v.ref || "")).join("\n") },
+      ], async v => {
+        V.estado.versiculo = v.texto ? { texto: v.texto, ref: v.ref } : null;
+        V.estado.versiculos = v.roleta.split("\n").map(linha => {
+          const p = linha.split("|").map(x => x.trim());
+          return p[0] ? { texto: p[0], ref: p[1] || "" } : null;
+        }).filter(Boolean);
+        if (V.estado.versiculo && !V.estado.versiculos.length) {
+          V.estado.versiculos = [V.estado.versiculo];
+        }
+        if (await salvarEstado()) { toast("Versículo publicado! 📖"); telaAdminV27(); }
+      }),
+      "torneio-data": () => formV27("Data do torneio", [
+        { id: "data", rotulo: "Data e hora do torneio", tipo: "datetime-local",
+          valor: V.estado.torneioData
+            ? new Date(V.estado.torneioData).toISOString().slice(0, 16) : "" },
+      ], async v => {
+        V.estado.torneioData = v.data ? new Date(v.data).toISOString() : "";
+        if (await salvarEstado()) { toast("Contagem regressiva ativada! 🏆"); telaAdminV27(); }
+      }),
+      "torneio-data-remover": async () => {
+        V.estado.torneioData = "";
+        if (await salvarEstado()) telaAdminV27();
+      },
+      "medalha-nova": () => formV27("Novo código de medalha", [
+        { id: "codigo", rotulo: "Código (ex.: FJU2026)", placeholder: "FJU2026" },
+        { id: "titulo", rotulo: "Nome da medalha", placeholder: "Participou do torneio" },
+        { id: "pontos", rotulo: "Pontos que vale", tipo: "number", valor: 20 },
+      ], async v => {
+        const codigo = v.codigo.trim().toUpperCase();
+        if (!codigo || !v.titulo) { toast("Escreva o código e o nome da medalha."); return; }
+        V.estado.medalhasCodigos[codigo] = { titulo: v.titulo, pontos: v.pontos };
+        if (await salvarEstado()) { toast("Código " + codigo + " criado! 🎖️"); telaAdminV27(); }
+      }),
+      "medalha-excluir": codigo => confirmarExcluir("o código " + codigo, async () => {
+        delete V.estado.medalhasCodigos[codigo];
+        if (await salvarEstado()) telaAdminV27();
+      }),
+      "exportar-csv": () => exportarContatos("csv"),
+      "exportar-vcard": () => exportarContatos("vcard"),
+    });
+  }
+
+  /* ---------------- modo visitante (sem login) ----------------
+     A central só libera o estado v2.7 para membros logados da região
+     (regra membro(regiaoId)); sem login, a leitura é recusada. Por isso
+     o visitante vê: (1) no modo demonstração, o conteúdo de exemplo;
+     (2) neste aparelho, o último estado guardado de uma visita logada;
+     (3) a lista de regiões (config/app é leitura pública).
+     Inscrição, votos e pontos pedem login com Google. */
+  async function telaVisitante(regiaoEscolhida) {
+    limparTimers();
+    V.telaV27 = "visitante";
+    S.telaAtual = "v27";
+    if (typeof mostrarTopo === "function") mostrarTopo(false);
+    tela.innerHTML = `<div class="cartao"><h2>👀 Modo visitante</h2>
+      <p class="sub">Carregando o que dá para ver sem login…</p></div>`;
+    let regioes = [];
+    try {
+      const cfg = await dbGet("config/app");
+      regioes = (cfg && cfg.regioes) || [];
+    } catch (e) { regioes = []; }
+    const cache = LS.get("v27EstadoCache", null);
+    const id = regiaoEscolhida || (cache && cache.regiaoId)
+      || (regioes[0] && regioes[0].id) || "";
+    let estado = null, origem = "";
+    if (DEMO && id) {
+      semearDemo(id);
+      estado = completar(lerJsonDoc(demoDB[`regioes/${id}/v27/estado`]), estadoPadrao());
+      origem = "conteúdo de demonstração";
+    } else if (id) {
+      try {
+        const doc = await dbGet(`regioes/${id}/v27/estado`);
+        estado = completar(lerJsonDoc(doc), estadoPadrao());
+        origem = "central";
+      } catch (e) { estado = null; }
+      if (!estado && cache && cache.regiaoId === id) {
+        estado = completar(cache.estado, estadoPadrao());
+        origem = "última visita neste aparelho (" + new Date(cache.ts).toLocaleString("pt-BR") + ")";
+      }
+    }
+    const nomeRegiao = (regioes.find(r => r.id === id) || {}).nome
+      || (cache && cache.regiaoNome) || "sua região";
+    const hoje = hojeISO();
+    tela.innerHTML = cabecalho("👀 Modo visitante",
+        "Olhando sem login — " + nomeRegiao, "VISITANTE")
+      + (regioes.length > 1 ? `<div class="cartao"><label class="rotulo">Região</label>
+           <select class="campo" id="v27-visitante-regiao">${regioes.map(r =>
+             `<option value="${esc(r.id)}" ${r.id === id ? "selected" : ""}>${esc(r.nome)}</option>`).join("")}
+           </select></div>` : "")
+      + (estado ? `<p class="sub" style="margin:0 4px 10px">Mostrando: ${esc(origem)}.
+             Para se inscrever, votar e ganhar pontos, entre com o Google.</p>`
+          + (estado.versiculo && estado.versiculo.texto
+            ? `<div class="v27-versiculo"><div style="font-size:26px">📖</div>
+                 <p class="texto">“${esc(estado.versiculo.texto)}”</p>
+                 ${estado.versiculo.ref ? `<p class="ref">${esc(estado.versiculo.ref)}</p>` : ""}</div>` : "")
+          + (estado.fotoDia && estado.fotoDia.img
+            ? `<div class="cartao v27-foto-dia"><h2>📸 Foto do dia</h2>
+                 <img src="${estado.fotoDia.img}" alt="Foto do dia">
+                 ${estado.fotoDia.legenda ? `<p class="sub">${esc(estado.fotoDia.legenda)}</p>` : ""}</div>` : "")
+          + `<div class="cartao"><h2>📅 Próximos eventos</h2>`
+          + ((estado.eventos || []).filter(e => e.data >= hoje).length
+            ? (estado.eventos || []).filter(e => e.data >= hoje)
+                .sort((a, b) => String(a.data).localeCompare(String(b.data)))
+                .map(ev => `<div class="v27-item">${caixaData(ev.data)}
+                  <div class="cresce"><strong>${esc(ev.titulo)}</strong>
+                  <div class="mini">${esc([ev.modalidade, ev.hora, ev.local].filter(Boolean).join(" • "))}</div></div></div>`).join("")
+            : `<p class="sub">Nenhum evento marcado ainda.</p>`)
+          + `</div>`
+          + `<div class="cartao"><h2>⚽ Resultados recentes</h2>`
+          + ((estado.resultados || []).length
+            ? (estado.resultados || []).slice(-3).map(r =>
+                `<div class="v27-placar"><span>${esc(r.timeA)}</span>
+                   <span class="nums">${esc(r.placarA)} x ${esc(r.placarB)}</span>
+                   <span>${esc(r.timeB)}</span></div>`).join("")
+            : `<p class="sub">Nenhum resultado publicado ainda.</p>`)
+          + `</div>`
+        : `<div class="cartao"><h2>🔒 Conteúdo da região é para membros</h2>
+             <p class="sub">Por segurança, a central só mostra eventos, resultados e o
+               versículo de ${esc(nomeRegiao)} para quem entrou com o Google e é da região.
+               Neste aparelho ainda não há uma visita guardada para mostrar.</p>
+             <p class="sub">Regiões ativas: ${regioes.length
+               ? regioes.map(r => esc(r.nome)).join(", ") : "—"}</p></div>`)
+      + `<button class="btn" data-v27="visitante-entrar">Entrar com o Google</button>
+         <button class="btn branco" data-v27="visitante-voltar">Voltar</button>`;
+    const sel = tela.querySelector("#v27-visitante-regiao");
+    if (sel) sel.onchange = () => telaVisitante(sel.value);
+    ligarAcoes({
+      "visitante-entrar": () => { if (typeof telaEntrada === "function") telaEntrada(); },
+      "visitante-voltar": () => voltar(),
+    });
+    window.scrollTo(0, 0);
+  }
+
+  /* ---------------- início ---------------- */
+  aplicarEscuro();
+  vigiarEntrada();
+  /* se a tela inicial abriu antes deste arquivo carregar (login rápido/
+     demonstração), monta o hub agora; nas próximas aberturas o gancho
+     na telaInicio do app.js cuida disso */
+  if (S.telaAtual === "inicio" && uid()) montarHome();
+  window.V27 = {
+    montarHome, abrir, voltar, telaVisitante,
+    /* expostos para conferência/teste */
+    _qrMatriz: qrMatriz, _estado: () => V.estado, _meu: () => V.meu,
+  };
+})();

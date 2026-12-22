@@ -8,7 +8,7 @@ const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
 const MAX_BANNERS = 10;
-const VERSAO_SITE = "site-2.6";
+const VERSAO_SITE = "site-2.7";
 const VERSAO_APP_ATUAL = "2.6"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
@@ -677,11 +677,12 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 2.6:</p>
+    <p class="sub">Novidades da versão 2.7:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li><strong>Vídeo da semana no aplicativo</strong>: agora aparece a capa do vídeo com botão de play — toque para tentar tocar ali mesmo; se não carregar, volta para a capa e dá para abrir no YouTube. Aqui no site continua tocando dentro da página.</li>
-      <li><strong>Banner e carrossel</strong>: arraste para o lado para voltar ou avançar nas imagens quando quiser.</li>
-      <li>Baixe o <strong>aplicativo atualizado (versão 2.6)</strong> pelo botão aqui do site para ter a correção também no Android.</li>
+      <li><strong>Cartão Novidades na tela inicial</strong>: calendário de eventos com “Quero ir”, resultados da semana, enquete, versículo, foto do dia e contagem regressiva pro torneio.</li>
+      <li><strong>Quiz bíblico, quem sou eu, desafio e missão da semana</strong> valendo pontos, nível Bronze/Prata/Ouro, medalhas e <strong>álbum de figurinhas</strong> holográficas.</li>
+      <li><strong>Torneio ao vivo</strong> para todas as regiões acompanharem, com chaveamento como imagem, sorteio ao vivo e modo telão.</li>
+      <li>Mural de recados, galeria, histórico de campeões, presença na igreja, modo visitante, modo escuro, convite com QR Code e tocar no banner abre a imagem completa.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -1114,6 +1115,7 @@ function telaInicio() {
   ligarAvisoTorneioVelho();
   conferirTorneioVelhoCentral();
   conferirAtualizacaoApp();
+  if (window.V27) V27.montarHome();   // v2.7: hub Novidades + seções
   window.scrollTo(0, 0);
 }
 
@@ -2701,6 +2703,8 @@ function siteParaCanonicoTorneio(estado) {
         rodada: r + 1, a: j.a || "", b: j.b || "",
         vencedor: j.vencedor || "", folga: !!j.folga,
         repescagem: !!j.repescagem,
+        ...(j.pontosA != null ? { pontosA: j.pontosA } : {}),
+        ...(j.pontosB != null ? { pontosB: j.pontosB } : {}),
       });
     });
     chaves[chave] = {
@@ -2765,6 +2769,8 @@ function canonicoParaSiteTorneio(canonico, abaAtual) {
         a: partida.a || null, b: partida.b || null,
         vencedor: partida.vencedor || null,
         folga: !!partida.folga, repescagem: !!partida.repescagem,
+        pontosA: partida.pontosA != null ? partida.pontosA : null,
+        pontosB: partida.pontosB != null ? partida.pontosB : null,
       });
     }
     chaves[chave] = {
@@ -2806,6 +2812,18 @@ function assinaturaConfereTorneio(estado) {
   return !!(S.user && guardada && guardada.uid === S.user.uid
     && guardada.assinatura === assinaturaTorneio(estado));
 }
+async function publicarTorneioPublico(estado) {
+  try {
+    if (DEMO || !S.user) return;
+    const canonico = siteParaCanonicoTorneio(estado);
+    canonico.times = canonico.times.map(t => ({ ...t, jogadores: (t.jogadores || []).map(j => ({ nome: j.nome || j })) }));
+    await dbSet("torneiosPublicos/" + S.user.uid, {
+      uid: S.user.uid, regiaoId: (S.perfil && S.perfil.regiaoId) || "",
+      regiaoNome: (S.perfil && S.perfil.regiaoNome) || "",
+      estado: JSON.stringify(canonico), atualizadoEm: Date.now(),
+    });
+  } catch (e) { /* espelho público é bônus: nunca trava o torneio */ }
+}
 async function enviarTorneioCentral(estado, forcar) {
   if (!S.user || DEMO) return false;
   if (!forcar && assinaturaConfereTorneio(estado)) return true;
@@ -2819,6 +2837,7 @@ async function enviarTorneioCentral(estado, forcar) {
       criadoEm: canonico.criadoEm, atualizadoEm: canonico.atualizadoEm,
     });
     marcarAssinaturaTorneio(estado);
+    publicarTorneioPublico(estado);
     return true;
   } catch (e) { registrarErroTorneioCentral(e); return false; }
 }
@@ -3273,7 +3292,7 @@ function telaTorneio(opcoes) {
           return `<button type="button" class="torneio-time${venceu ? " venceu" : ""}${perdeu ? " perdeu" : ""}"
               data-vencedor="${r}|${j}|${esc(id)}" title="Toque se este time ganhou">
               <strong>${esc(t.nome)}${venceu ? " ✓" : ""}</strong>
-              <span>${esc(t.regiao)}${repescagem ? " • repescagem" : ""}${venceu ? " • ganhou" : ""}</span>
+              <span>${esc(t.regiao)}${repescagem ? " • repescagem" : ""}${venceu ? " • ganhou" : ""}${jogo[id === jogo.a ? "pontosA" : "pontosB"] != null ? " • " + jogo[id === jogo.a ? "pontosA" : "pontosB"] + " pontos" : ""}</span>
             </button>`;
         };
         return `<div class="torneio-jogo">
@@ -3470,6 +3489,12 @@ function telaTorneio(opcoes) {
       <p class="sub"><strong>${esc(porId(id).nome)}</strong> (${esc(porId(id).regiao)})
         venceu ${esc(porId(jogo.a === id ? jogo.b : jogo.a).nome)}?
         ${trocando ? "As rodadas seguintes são refeitas a partir daqui." : ""}</p>
+      <p class="sub">Placar (opcional): quantos pontos fez cada time?</p>
+      <div style="display:flex;gap:10px;align-items:center">
+        <label style="flex:1">${esc(porId(jogo.a).nome)}<input class="campo" id="tor-pontos-a" type="number" min="0" max="999" inputmode="numeric" value="${jogo.pontosA != null ? jogo.pontosA : ""}"></label>
+        <strong>×</strong>
+        <label style="flex:1">${esc(porId(jogo.b).nome)}<input class="campo" id="tor-pontos-b" type="number" min="0" max="999" inputmode="numeric" value="${jogo.pontosB != null ? jogo.pontosB : ""}"></label>
+      </div>
       <button class="btn" id="tor-confirmar-vencedor">✓ Confirmar</button>
       <button class="btn branco" onclick="fecharModal()">↩ Corrigir / voltar</button>`);
     $("#tor-confirmar-vencedor").onclick = () => {
@@ -3477,6 +3502,9 @@ function telaTorneio(opcoes) {
       const chaveAtual = estado.chaves[aba.chave];
       chaveAtual.rodadas = chaveAtual.rodadas.slice(0, rodada + 1);
       chaveAtual.rodadas[rodada][jogoIdx].vencedor = id;
+      const pa = $("#tor-pontos-a").value.trim(), pb = $("#tor-pontos-b").value.trim();
+      chaveAtual.rodadas[rodada][jogoIdx].pontosA = pa === "" ? null : Math.max(0, parseInt(pa, 10) || 0);
+      chaveAtual.rodadas[rodada][jogoIdx].pontosB = pb === "" ? null : Math.max(0, parseInt(pb, 10) || 0);
       avancarChaveTorneio(chaveAtual);
       redesenhar();
       if (chaveAtual.campeao) toast("🏆 Campeão: " + porId(chaveAtual.campeao).nome + "!");
@@ -3489,6 +3517,7 @@ function telaTorneio(opcoes) {
         const chaveAtual = estado.chaves[aba.chave];
         chaveAtual.rodadas = chaveAtual.rodadas.slice(0, r + 1);
         chaveAtual.rodadas[r][j].vencedor = null;
+        chaveAtual.rodadas[r][j].pontosA = null; chaveAtual.rodadas[r][j].pontosB = null;
         chaveAtual.campeao = null;
         redesenhar();
       });
