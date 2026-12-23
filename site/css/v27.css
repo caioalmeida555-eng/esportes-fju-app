@@ -215,3 +215,33 @@ html.v27-escuro .v28-link-convite{color:#d9f5e3}
 html.v27-escuro .v28-resumo strong{color:#a9e8c2}
 .v28-resumo span{font-size:12px;color:var(--cinza)}
 .v28-historico-icone{font-size:22px;min-width:34px;text-align:center;flex:none}
+
+/* Conheça os projetos da FJU */
+.v29-escudos-faixa{display:flex;gap:10px;overflow-x:auto;padding:6px 2px 12px;-webkit-overflow-scrolling:touch}
+.v29-escudo-mini{flex:0 0 auto;width:84px;background:none;border:none;color:var(--texto);text-align:center;padding:0}
+.v29-escudo-mini img{width:84px;height:84px;object-fit:cover;border-radius:20px;background:#000;display:block}
+.v29-escudo-mini strong{display:block;font-size:12px;margin-top:5px;line-height:1.15}
+.v29-grade-projetos{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}
+.v29-cartao-projeto{background:var(--cartao);border:none;border-radius:22px;box-shadow:var(--sombra);padding:14px 10px;color:var(--texto);text-align:center}
+.v29-cartao-projeto:active{transform:scale(.98)}
+.v29-cartao-projeto img{width:min(128px,100%);aspect-ratio:1;object-fit:cover;border-radius:20px;background:#000;display:block;margin:0 auto}
+.v29-cartao-projeto strong{display:block;font-size:17px;margin-top:8px}
+.v29-cartao-projeto span{display:block;font-size:13px;color:var(--cinza);margin-top:2px;line-height:1.25}
+.v29-cantinho{background:var(--pl);margin:-14px -14px -30px;padding:0 14px 30px;min-height:70vh}
+.v29-faixa-projeto{display:flex;align-items:center;gap:12px;background:var(--pd);color:#fff;margin:0 -14px;padding:16px 18px}
+.v29-faixa-projeto h2{margin:0;font-size:26px;color:#fff}
+.v29-faixa-projeto p{margin:2px 0 0;color:var(--pc);font-weight:700}
+.v29-logo-topo{width:52px;height:52px;border-radius:50%;object-fit:cover;flex:none}
+.v29-voltar{background:none;border:none;color:#fff;font-size:30px;font-weight:800;padding:4px 2px}
+.v29-risco{height:6px;background:var(--pc);margin:0 -14px 14px}
+.v29-projeto-detalhe{text-align:center;background:linear-gradient(180deg,var(--pd),var(--pc));color:var(--ps)}
+.v29-projeto-detalhe h2{color:var(--ps)}
+.v29-texto-wrap{display:flex;gap:8px;align-items:stretch}
+.v29-barra{width:10px;border-radius:6px;background:var(--pc);flex:none}
+.v29-texto-cartao{flex:1;margin:0}
+.v29-selo{display:inline-block;background:var(--pc);color:var(--ps);font-weight:800;border-radius:999px;padding:5px 16px;margin:8px 0 4px}
+.v29-btn-projeto{background:var(--pc)!important;color:var(--ps)!important;width:100%}
+.v29-projeto-detalhe{text-align:center}
+.v29-projeto-detalhe img{width:min(240px,80vw);aspect-ratio:1;object-fit:cover;border-radius:24px;background:#000;display:block;margin:0 auto}
+.v29-projeto-detalhe h2{font-size:26px;margin:12px 0 2px}
+.v29-lema{color:var(--ps,#009444);font-weight:800;margin:0}
