@@ -1,4 +1,9 @@
-/* Esportes FJU v2.7 (site) — todas as ideias anotadas (IDEIAS.md 1–50,
+/* Esportes FJU v2.7 + v2.8 (site) — v2.8: contagem de jovens da região,
+   desafio dos amigos (código/link ?convite=CODIGO), versículo do dia
+   automático pela data, ranking das regiões (coleção rankingRegioes),
+   foto da torcida com moldura, lembrete de treino Sim/Não, histórico
+   pessoal e modo offline (banner + dados guardados no aparelho).
+   v2.7: todas as ideias anotadas (IDEIAS.md 1–50,
    exceto aniversariantes removida e 34/37/38/39 rejeitadas), mais
    presença, acompanhar torneio ao vivo, placar/súmula e banner completo.
    Modelo de dados compartilhado com o aplicativo:
@@ -31,6 +36,7 @@
     estado: null, meu: null, usuarios: null, usuariosEm: 0,
     carregando: null, regiaoCarregada: "", timers: [], telaV27: "",
     torneios: null, torneioSel: "", avisoInscricaoFeito: false,
+    rankingRegioes: null, rankingEm: 0, processandoConvite: false,
   };
   const DIA = 86400e3;
 
@@ -127,6 +133,9 @@
       quemSemana: "", missaoSemana: "", desafioSemana: "", avaliacao: 0,
       pontos: 0, figurinhas: [], medalhas: [], espera: null,
       muralPendente: null, ano: new Date().getFullYear(), palpitePremio: "",
+      /* v2.8: desafio dos amigos, lembrete de treino e histórico */
+      codigoConviteAmigo: "", convidadoPor: "", conviteResgatadoEm: 0,
+      treinoRespostas: {}, historico: [],
     };
   }
   function completar(base, padrao) {
@@ -189,15 +198,51 @@
       demoDB[`regioes/${id}/v27/estado`] = { json: JSON.stringify(est), atualizadoEm: agora };
     }
     const usuariosDemo = [
-      ["demo-maria", { nome: "Maria Clara Souza", votoEnquete: 1, votoMelhor: "Maria Clara", torcida: 12, pontos: 180, avaliacao: 5, figurinhas: ["mod:Futsal", "mod:Vôlei"], medalhas: ["Participou do torneio"] }],
-      ["demo-pedro", { nome: "Pedro Silva Santos", votoEnquete: 0, votoMelhor: "João Santos", torcida: 8, pontos: 260, avaliacao: 4, figurinhas: ["mod:Futsal"], medalhas: [] }],
-      ["demo-ana", { nome: "Ana Beatriz Lima", votoEnquete: 0, votoMelhor: "João Santos", torcida: 5, pontos: 90, avaliacao: 5, figurinhas: [], medalhas: [] }],
+      ["demo-maria", { nome: "Maria Clara Souza", votoEnquete: 1, votoMelhor: "Maria Clara", torcida: 12, pontos: 180, avaliacao: 5, figurinhas: ["mod:Futsal", "mod:Vôlei", "esp:convite"], medalhas: ["Participou do torneio"],
+        codigoConviteAmigo: "MARIA2", convidadoPor: "DEMO26", conviteResgatadoEm: agora - 5 * DIA,
+        treinoRespostas: { t1: "sim" }, queroIr: ["ev1", "t1"],
+        historico: [{ ts: agora - 5 * DIA, tipo: "convite", texto: "Entrou pelo convite de um amigo e ganhou a figurinha do convite" }] }],
+      ["demo-pedro", { nome: "Pedro Silva Santos", votoEnquete: 0, votoMelhor: "João Santos", torcida: 8, pontos: 260, avaliacao: 4, figurinhas: ["mod:Futsal", "esp:convite"], medalhas: [],
+        codigoConviteAmigo: "PEDRO3", convidadoPor: "DEMO26", conviteResgatadoEm: agora - 3 * DIA,
+        treinoRespostas: { t1: "sim" }, queroIr: ["t1"] }],
+      ["demo-ana", { nome: "Ana Beatriz Lima", votoEnquete: 0, votoMelhor: "João Santos", torcida: 5, pontos: 90, avaliacao: 5, figurinhas: [], medalhas: [],
+        codigoConviteAmigo: "ANA456", treinoRespostas: { t1: "nao" } }],
     ];
     for (const [u, dados] of usuariosDemo) {
       const chave = `regioes/${id}/v27/u_${u}`;
       if (!demoDB[chave]) {
         demoDB[chave] = { json: JSON.stringify(completar(dados, meuPadrao())), atualizadoEm: agora };
       }
+    }
+    /* v2.8 demo: meu documento com código DEMO26 (Maria e Pedro já
+       entraram por ele), resposta Sim ao treino e histórico — a
+       figurinha esp:amigos fica por resgatar, para mostrar o botão */
+    if (uid() && !demoDB[`regioes/${id}/v27/u_${uid()}`]) {
+      const meuDemo = completar({
+        nome: meuNome(), codigoConviteAmigo: "DEMO26", pontos: 140,
+        figurinhas: ["mod:Futsal"], medalhas: ["Participou do torneio"],
+        votoEnquete: 0, torcida: 10, avaliacao: 5, queroIr: ["ev1", "t1"],
+        treinoRespostas: { t1: "sim" },
+        historico: [
+          { ts: agora - 6 * DIA, tipo: "convite", texto: "Criou o código de convite DEMO26 do desafio dos amigos" },
+          { ts: agora - 2 * DIA, tipo: "presenca", texto: "Presença registrada no jogo da região" },
+          { ts: agora - DIA, tipo: "treino", texto: "Respondeu Sim ao lembrete do treino de futsal" },
+        ],
+      }, meuPadrao());
+      demoDB[`regioes/${id}/v27/u_${uid()}`] = {
+        json: JSON.stringify(meuDemo), atualizadoEm: agora };
+    }
+    /* v2.8 demo: ranking das regiões do mês atual */
+    const mesDemo = agora ? new Date(agora).getFullYear() + "-"
+      + String(new Date(agora).getMonth() + 1).padStart(2, "0") : "";
+    const rankingDemo = {
+      alhandra: { regiaoId: "alhandra", regiaoNome: "Alhandra", mes: mesDemo, total: 37, jovens: 37, pontos: 1240, atualizadoEm: agora - DIA },
+      "pedras-de-fogo": { regiaoId: "pedras-de-fogo", regiaoNome: "Pedras de Fogo", mes: mesDemo, total: 29, jovens: 29, pontos: 980, atualizadoEm: agora - DIA },
+    };
+    rankingDemo[id] = { regiaoId: id, regiaoNome: regiaoNome() || "Minha região",
+      mes: mesDemo, total: 4, jovens: 4, pontos: 670, atualizadoEm: agora };
+    for (const [rid, doc] of Object.entries(rankingDemo)) {
+      if (!demoDB[`rankingRegioes/${rid}`]) demoDB[`rankingRegioes/${rid}`] = doc;
     }
     if (!demoDB["torneiosPublicos/demo-organizador"]) {
       const canonico = {
@@ -228,6 +273,29 @@
     }
   }
 
+  /* ---------------- dados guardados no aparelho (offline, v2.8) ----------------
+     Última cópia boa de estado/meu/usuários/ranking fica no
+     localStorage; sem internet o site mostra essa cópia (com banner)
+     em vez de telas vazias. */
+  function lerCacheLocal(idRegiao) {
+    const cache = LS.get("v28DadosGuardados", null);
+    return (cache && cache.regiaoId === (idRegiao || regiaoId())) ? cache : null;
+  }
+  function guardarCacheLocal() {
+    if (!regiaoId()) return;
+    const antes = lerCacheLocal() || {};
+    LS.set("v28DadosGuardados", {
+      regiaoId: regiaoId(), regiaoNome: regiaoNome(),
+      estado: V.estado || antes.estado || null,
+      meu: V.meu || antes.meu || null,
+      usuarios: V.usuarios || antes.usuarios || null,
+      rankingRegioes: V.rankingRegioes || antes.rankingRegioes || null,
+      ts: Date.now(),
+    });
+    if (V.estado) LS.set("v27EstadoCache",
+      { regiaoId: regiaoId(), regiaoNome: regiaoNome(), estado: V.estado, ts: Date.now() });
+  }
+
   /* ---------------- carregar / salvar ---------------- */
   async function carregar(forcar) {
     const id = regiaoId();
@@ -237,12 +305,25 @@
     V.carregando = (async () => {
       try {
         if (DEMO) semearDemo(id);
+        let falhou = false;
+        const buscar = caminho => dbGet(caminho)
+          .catch(() => { falhou = true; return null; });
         const [docEstado, docMeu] = await Promise.all([
-          dbGet(`regioes/${id}/v27/estado`).catch(() => null),
-          dbGet(`regioes/${id}/v27/u_${uid()}`).catch(() => null),
+          buscar(`regioes/${id}/v27/estado`),
+          buscar(`regioes/${id}/v27/u_${uid()}`),
         ]);
-        V.estado = completar(lerJsonDoc(docEstado), estadoPadrao());
-        V.meu = completar(lerJsonDoc(docMeu), meuPadrao());
+        /* offline: usa a cópia guardada neste aparelho (v2.8) */
+        const cache = (falhou || !navigator.onLine) ? lerCacheLocal(id) : null;
+        V.estado = completar(lerJsonDoc(docEstado)
+          || (cache && cache.estado), estadoPadrao());
+        V.meu = completar(lerJsonDoc(docMeu)
+          || (cache && cache.meu), meuPadrao());
+        if (!Array.isArray(V.meu.figurinhas)) V.meu.figurinhas = [];
+        if (!Array.isArray(V.meu.medalhas)) V.meu.medalhas = [];
+        if (!Array.isArray(V.meu.historico)) V.meu.historico = [];
+        if (!V.meu.treinoRespostas || typeof V.meu.treinoRespostas !== "object") {
+          V.meu.treinoRespostas = {};
+        }
         if (!V.meu.nome) V.meu.nome = meuNome();
         V.regiaoCarregada = id;
         /* tabela de pontos do ano: zera em janeiro, com aviso */
@@ -268,11 +349,12 @@
           salvarMeu().catch(() => {});
           toast("Seu recado foi aprovado e já está no mural! 💬");
         }
-        LS.set("v27EstadoCache", { regiaoId: id, regiaoNome: regiaoNome(), estado: V.estado, ts: Date.now() });
+        guardarCacheLocal();
         return true;
       } catch (e) {
-        V.estado = V.estado || estadoPadrao();
-        V.meu = V.meu || meuPadrao();
+        const cache = lerCacheLocal(id);
+        V.estado = V.estado || completar(cache && cache.estado, estadoPadrao());
+        V.meu = V.meu || completar(cache && cache.meu, meuPadrao());
         return false;
       } finally { V.carregando = null; }
     })();
@@ -285,19 +367,37 @@
       toast("Ficou grande demais para a central. Apague fotos antigas da galeria e tente de novo.");
       return false;
     }
-    await dbSet(`regioes/${regiaoId()}/v27/estado`, { json, atualizadoEm: Date.now() });
-    LS.set("v27EstadoCache", { regiaoId: regiaoId(), regiaoNome: regiaoNome(), estado: V.estado, ts: Date.now() });
+    try {
+      await dbSet(`regioes/${regiaoId()}/v27/estado`, { json, atualizadoEm: Date.now() });
+    } catch (e) {
+      guardarCacheLocal();
+      toast(navigator.onLine
+        ? "Não consegui salvar na central agora. Ficou guardado neste aparelho."
+        : "Sem internet: ficou guardado neste aparelho e sobe quando a internet voltar.");
+      return false;
+    }
+    guardarCacheLocal();
     return true;
   }
   async function salvarMeu() {
     if (!uid()) return false;
     V.meu.nome = meuNome() || V.meu.nome;
-    await dbSet(`regioes/${regiaoId()}/v27/u_${uid()}`,
-      { json: JSON.stringify(V.meu), atualizadoEm: Date.now() });
     if (V.usuarios) {
       const i = V.usuarios.findIndex(u => u.uid === uid());
       if (i >= 0) V.usuarios[i].dados = JSON.parse(JSON.stringify(V.meu));
+      else V.usuarios.push({ uid: uid(), dados: JSON.parse(JSON.stringify(V.meu)) });
     }
+    try {
+      await dbSet(`regioes/${regiaoId()}/v27/u_${uid()}`,
+        { json: JSON.stringify(V.meu), atualizadoEm: Date.now() });
+      LS.del("v28MeuPendente");
+    } catch (e) {
+      /* offline: guarda no aparelho e tenta subir quando voltar (v2.8) */
+      LS.set("v28MeuPendente", { regiaoId: regiaoId(), ts: Date.now() });
+      guardarCacheLocal();
+      return false;
+    }
+    guardarCacheLocal();
     return true;
   }
   /* documentos de todas as pessoas da região (votos, pontos, aprovações).
@@ -312,7 +412,13 @@
         V.usuarios.push({ uid: uid(), dados: V.meu });
       }
       V.usuariosEm = Date.now();
-    } catch (e) { V.usuarios = V.usuarios || []; }
+      guardarCacheLocal();
+    } catch (e) {
+      /* offline: documentos u_* guardados na última visita (v2.8) */
+      const cache = lerCacheLocal();
+      V.usuarios = V.usuarios
+        || (cache && Array.isArray(cache.usuarios) ? cache.usuarios : []);
+    }
     return V.usuarios;
   }
 
@@ -338,9 +444,20 @@
       "esp:quiz": "Quiz bíblico", "esp:quem": "Quem sou eu?",
       "esp:desafio": "Desafio da semana", "esp:missao": "Missão secreta",
       "esp:dourada-palpite": "Palpite certeiro",
+      "esp:convite": "Entrei pelo convite de um amigo",
+      "esp:amigos": "Desafio dos amigos",
     };
     const base = codigo.replace(/-\d{4}-S\d{2}$/, "");
     return nomes[base] || "Figurinha especial";
+  }
+  /* histórico pessoal (v2.8): fica no meu documento, máx. 100 registros */
+  function registrarHistorico(tipo, texto) {
+    if (!V.meu) return;
+    if (!Array.isArray(V.meu.historico)) V.meu.historico = [];
+    V.meu.historico.push({ ts: Date.now(), tipo: tipo || "geral", texto: String(texto || "") });
+    if (V.meu.historico.length > 100) {
+      V.meu.historico = V.meu.historico.slice(-100);
+    }
   }
   function ganharFigurinha(codigo) {
     if (!V.meu.figurinhas.includes(codigo)) {
@@ -361,6 +478,8 @@
       const sorteada = faltam[Math.floor(Math.random() * faltam.length)];
       if (ganharFigurinha(sorteada)) novas.push(sorteada);
     }
+    registrarHistorico("pontos", (mensagem || "Parabéns!") + " +" + pontos + " pontos"
+      + (novas.length ? " e figurinha: " + novas.map(tituloFigurinha).join(", ") : ""));
     await salvarMeu();
     toast((mensagem || "Parabéns!") + " +" + pontos + " pontos"
       + (novas.length ? " e figurinha nova no álbum: "
@@ -779,8 +898,10 @@
     ["votacoes", "🗳️", "Enquete e votação"], ["mural", "💬", "Mural e fotos"],
     ["presenca", "✅", "Presença"], ["diversao", "🎮", "Quiz e desafios"],
     ["album", "🃏", "Álbum de figurinhas"], ["perfil", "⭐", "Meu perfil"],
+    ["amigos", "👥", "Desafio dos amigos"], ["ranking", "🏅", "Ranking das regiões"],
+    ["torcida", "📸", "Foto da torcida"], ["historico", "🕘", "Meu histórico"],
     ["torneio", "🏆", "Torneio ao vivo"], ["time", "👕", "Uniforme e escalação"],
-    ["regioes", "🗺️", "Regiões e convite"], ["admin", "🛠️", "Área v2.7 do líder"],
+    ["regioes", "🗺️", "Regiões e convite"], ["admin", "🛠️", "Área do líder"],
   ];
   function gradeAtalhos(clara) {
     return `<div class="v27-grade${clara ? " v27-grade-clara" : ""}">`
@@ -828,12 +949,57 @@
     tick();
     V.timers.push(setInterval(tick, 1000));
   }
+  /* versículo do dia automático pela data (v2.8): gira sozinho todo
+     dia entre os versículos da região (roleta/versículo do líder) e,
+     se a lista for curta, completa com esta lista embutida — o mesmo
+     versículo para todo mundo no mesmo dia, sem o líder precisar trocar */
+  const VERSICULOS_EMBUTIDOS = [
+    { texto: "Tudo posso naquele que me fortalece.", ref: "Filipenses 4:13" },
+    { texto: "O Senhor é a minha força e o meu escudo; nele o meu coração confia.", ref: "Salmos 28:7" },
+    { texto: "Esforça-te e tem bom ânimo; não temas, nem te espantes.", ref: "Josué 1:9" },
+    { texto: "Não sabeis vós que os que correm no estádio, todos, na verdade, correm, mas um só leva o prêmio? Correi de tal maneira que o alcanceis.", ref: "1 Coríntios 9:24" },
+    { texto: "Os que esperam no Senhor renovarão as suas forças e subirão com asas como águias.", ref: "Isaías 40:31" },
+    { texto: "O coração do homem planeja o seu caminho, mas o Senhor lhe dirige os passos.", ref: "Provérbios 16:9" },
+    { texto: "Seja forte e corajoso. Não se apavore, nem desanime, pois o Senhor, o seu Deus, estará com você.", ref: "Josué 1:9" },
+    { texto: "Alegrem-se na esperança, sejam pacientes na tribulação, perseverem na oração.", ref: "Romanos 12:12" },
+    { texto: "O Senhor é o meu pastor; nada me faltará.", ref: "Salmos 23:1" },
+    { texto: "Entrega o teu caminho ao Senhor; confia nele, e ele tudo fará.", ref: "Salmos 37:5" },
+    { texto: "Nenhum jovem despreze a tua mocidade; pelo contrário, torna-te padrão dos fiéis.", ref: "1 Timóteo 4:12" },
+    { texto: "Combati o bom combate, acabei a carreira, guardei a fé.", ref: "2 Timóteo 4:7" },
+    { texto: "Deleita-te também no Senhor, e ele te concederá o que deseja o teu coração.", ref: "Salmos 37:4" },
+    { texto: "Porque eu bem sei os pensamentos que tenho a vosso respeito: pensamentos de paz e não de mal.", ref: "Jeremias 29:11" },
+  ];
+  function versiculosPool(estado) {
+    const est = estado || V.estado || {};
+    const pool = [];
+    const vistos = new Set();
+    const juntar = v => {
+      if (v && v.texto && !vistos.has(norm(v.texto))) {
+        vistos.add(norm(v.texto));
+        pool.push({ texto: v.texto, ref: v.ref || "" });
+      }
+    };
+    (est.versiculos || []).forEach(juntar);
+    juntar(est.versiculo);
+    VERSICULOS_EMBUTIDOS.forEach(juntar);
+    return pool;
+  }
+  function versiculoDoDia(estado, data) {
+    const pool = versiculosPool(estado);
+    if (!pool.length) return null;
+    const d = data ? new Date(data) : new Date();
+    /* dias desde a época, na data local: muda à meia-noite */
+    const dias = Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DIA);
+    return pool[((dias % pool.length) + pool.length) % pool.length];
+  }
   function htmlVersiculo() {
-    const v = V.estado.versiculo;
+    const v = versiculoDoDia();
     if (!v || !v.texto) return "";
     return `<div class="v27-versiculo"><div style="font-size:26px">📖</div>
+      <p class="ref" style="margin:0 0 4px">Versículo do dia • ${dataBR(hojeISO())}</p>
       <p class="texto">“${esc(v.texto)}”</p>
       ${v.ref ? `<p class="ref">${esc(v.ref)}</p>` : ""}
+      <p class="sub">Muda sozinho todo dia, pela data.</p>
       <button type="button" class="btn pequeno claro" data-v27-ir="diversao"
         style="margin-top:10px">🎡 Roleta de versículos</button></div>`;
   }
@@ -947,17 +1113,23 @@
     const ok = await carregar();
     if (!document.body.contains(caixa)) return;
     await carregarUsuarios().catch(() => {});
+    await garantirCodigoConvite().catch(() => {});
+    await processarConvitePendente().catch(() => {});
+    await carregarRankingRegioes().catch(() => {});
     if (!document.body.contains(caixa)) return;
     caixa.dataset.pronto = "1";
     caixa.innerHTML =
       htmlContagem() + htmlVersiculo() + htmlFotoDia()
-      + `<div class="v27-hub"><h2>✨ Novidades da v2.7</h2>
-           <p>Eventos, enquete, quiz, figurinhas, torneio ao vivo e muito mais:</p>
+      + `<div class="v27-hub"><h2>✨ Novidades da v2.8</h2>
+           <p>Desafio dos amigos, ranking das regiões, foto da torcida e muito mais:</p>
            ${gradeAtalhos(false)}</div>`
+      + htmlJovensRegiao() + htmlAmigosHome() + htmlLembreteTreinoHome()
+      + htmlRankingRegioesHome()
       + htmlEventosHome() + htmlResultadosHome() + htmlEnquete(true);
     ligarAtalhos(caixa);
     ligarQueroIr(caixa);
     ligarVotos(caixa);
+    ligarTreinoRespostas(caixa, () => montarHome(true));
     ligarContagem();
     conferirAvisos().catch(() => {});
     if (!ok) toast("Sem internet agora: mostrando o que já estava guardado.");
@@ -967,15 +1139,19 @@
   async function telaHub() {
     abrirTela("hub", carregandoHtml("Novidades"));
     await carregar(); await carregarUsuarios().catch(() => {});
+    await garantirCodigoConvite().catch(() => {});
+    await processarConvitePendente().catch(() => {});
     const nivel = nivelDe(V.meu.pontos || 0);
-    abrirTela("hub", cabecalho("✨ Novidades", "Tudo da v2.7 na sua região", "v2.7")
+    abrirTela("hub", cabecalho("✨ Novidades", "Tudo da v2.8 na sua região", "v2.8")
       + `<div class="cartao"><h2>Olá, ${esc((meuNome() || "").split(" ")[0])}! 👋</h2>
            <p class="sub">Você tem <strong>${V.meu.pontos || 0} pontos</strong>
            <span class="v27-selo-nivel ${nivel.classe}">${nivel.nome}</span>
            • ${V.meu.figurinhas.length} figurinha(s) • ${V.meu.medalhas.length} medalha(s)</p>
            ${gradeAtalhos(true)}</div>`
-      + htmlContagem() + htmlVersiculo());
+      + htmlJovensRegiao() + htmlAmigosHome() + htmlLembreteTreinoHome()
+      + htmlContagem() + htmlVersiculo() + htmlOfflineCard());
     ligarAtalhos(tela);
+    ligarTreinoRespostas(tela, telaHub);
     ligarContagem();
   }
   function voltar() {
@@ -991,6 +1167,8 @@
       hub: telaHub, eventos: telaEventos, resultados: telaResultados,
       votacoes: telaVotacoes, mural: telaMural, presenca: telaPresenca,
       diversao: telaDiversao, album: telaAlbum, perfil: telaPerfil,
+      amigos: telaAmigos, ranking: telaRankingRegioes,
+      torcida: telaFotoTorcida, historico: telaHistorico,
       torneio: telaTorneioVivo, time: telaTime, regioes: telaRegioes,
       admin: telaAdminV27, visitante: telaVisitante,
     };
@@ -1047,6 +1225,11 @@
       + secao("📅 Calendário de eventos", eventos, "evento",
           "Nenhum evento marcado ainda." + (ehAdmin() ? " Toque em Adicionar evento." : ""))
       + secao("🏃 Convites para treino", treinos, "treino", "Nenhum treino marcado ainda.")
+      + (proximosTreinos().length
+          ? `<div class="cartao"><h2>⏰ Lembrete de treino — você vai?</h2>
+               <p class="sub">Responda Sim ou Não para o líder saber quantos vão.</p>`
+            + proximosTreinos().map(htmlLembreteTreino).join("") + `</div>`
+          : "")
       + secao("🤝 Desafio/amistoso entre regiões", amistosos, "amistoso",
           "Nenhum amistoso marcado ainda.")
       + `<div class="cartao"><h2>⏰ Lembrete do jogo</h2>
@@ -1056,6 +1239,7 @@
       + htmlEspera());
     ligarContagem();
     ligarQueroIr(tela, telaEventos);
+    ligarTreinoRespostas(tela, telaEventos);
     const achar = (tipo, id) => (V.estado[tipo === "evento" ? "eventos"
       : tipo === "treino" ? "treinos" : "amistosos"] || []).find(x => x.id === id);
     const acoes = { notificacao: async () => {
@@ -1733,9 +1917,7 @@
   async function telaDiversao() {
     abrirTela("diversao", carregandoHtml("Quiz e desafios"));
     await carregar(); await carregarUsuarios().catch(() => {});
-    const versiculos = (V.estado.versiculos && V.estado.versiculos.length)
-      ? V.estado.versiculos
-      : (V.estado.versiculo ? [V.estado.versiculo] : []);
+    const versiculos = versiculosPool(V.estado);
     const rankingQuiz = (V.usuarios || []).slice()
       .sort((a, b) => (b.dados.pontos || 0) - (a.dados.pontos || 0)).slice(0, 10);
     abrirTela("diversao", cabecalho("🎮 Quiz e desafios",
@@ -1898,11 +2080,7 @@
            </select>
            <button class="btn" data-v27="carta">Gerar e baixar minha carta (PNG)</button>
            <div id="v27-carta-previa"></div></div>`
-      + `<div class="cartao"><h2>🖼️ Foto com moldura do evento</h2>
-           <p class="sub">Escolha uma foto sua e baixe com a moldura do Esportes FJU.
-             A foto <strong>não sobe</strong> para a central: fica só no seu aparelho.</p>
-           <button class="btn claro" data-v27="moldura">Escolher foto e criar moldura</button>
-           <div id="v27-moldura-previa"></div></div>`);
+      + htmlFotoTorcida());
     tela.querySelectorAll("[data-v27-fig-baixar]").forEach(b => {
       b.onclick = () => baixarCanvas(canvasFigurinha(b.dataset.v27FigBaixar),
         "figurinha-" + b.dataset.v27FigBaixar.replace(/[^a-z0-9]+/gi, "-") + ".png");
@@ -1917,51 +2095,9 @@
         previa.appendChild(canvas);
         baixarCanvas(canvas, "carta-do-jogador.png");
         toast("Carta gerada! ⭐");
-      },
-      "moldura": () => {
-        const input = document.createElement("input");
-        input.type = "file"; input.accept = "image/*";
-        input.onchange = () => {
-          const arquivo = input.files && input.files[0];
-          if (!arquivo) return;
-          const url = URL.createObjectURL(arquivo);
-          const img = new Image();
-          img.onload = () => {
-            URL.revokeObjectURL(url);
-            const c = document.createElement("canvas");
-            c.width = 1080; c.height = 1080;
-            const ctx = c.getContext("2d");
-            fundoGradiente(ctx, 1080, 1080, ["#07502a", "#0b6b34", "#2e9e5b"]);
-            const lado = 880, x = 100, y = 70;
-            const escala = Math.max(lado / img.width, lado / img.height);
-            const w = img.width * escala, h = img.height * escala;
-            ctx.save();
-            ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(x, y, lado, lado, 48);
-            else ctx.rect(x, y, lado, lado);
-            ctx.clip();
-            ctx.drawImage(img, x + (lado - w) / 2, y + (lado - h) / 2, w, h);
-            ctx.restore();
-            ctx.strokeStyle = "#ffd54d"; ctx.lineWidth = 10;
-            ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(x, y, lado, lado, 48);
-            else ctx.rect(x, y, lado, lado);
-            ctx.stroke();
-            textoCentrado(ctx, "ESPORTES FJU • " + regiaoNome().toUpperCase(),
-              540, 1012, "900 44px system-ui,sans-serif", "#ffffff", 980);
-            const previa = tela.querySelector("#v27-moldura-previa");
-            previa.innerHTML = "";
-            c.className = "v27-canvas-previa";
-            previa.appendChild(c);
-            baixarCanvas(c, "foto-moldura-fju.png");
-            toast("Foto com moldura gerada no seu aparelho! 🖼️");
-          };
-          img.onerror = () => toast("Não consegui ler essa foto.");
-          img.src = url;
-        };
-        input.click();
-      },
+      }
     });
+    ligarFotoTorcida(tela);
   }
 
   /* ---------------- perfil do jogador + tabela de pontos do ano ---------------- */
@@ -1996,6 +2132,8 @@
              diasPresenca.slice().sort().map(dataBR).join(", ")}</p>` : ""}
            <div class="v27-linha-acoes" style="justify-content:center">
              <button class="btn pequeno claro" data-v27-ir="album">Meu álbum</button>
+             <button class="btn pequeno claro" data-v27-ir="historico">🕘 Meu histórico</button>
+             <button class="btn pequeno claro" data-v27-ir="amigos">👥 Desafio dos amigos</button>
              <button class="btn pequeno claro" data-v27-ir="diversao">Ganhar pontos</button>
              <button class="btn pequeno claro" data-v27="escuro">${LS.get("v27Escuro", false) ? "☀️ Modo claro" : "🌙 Modo escuro"}</button>
            </div></div>`
@@ -2148,6 +2286,717 @@
         if (canvasQr) baixarCanvas(canvasQr, "qr-convite-fju.png");
         else toast("QR indisponível para este link.");
       },
+    });
+  }
+
+  /* ================= v2.8 ================= */
+
+  /* ---- 2. contagem de jovens da região (documentos u_* carregados) ---- */
+  function totalJovensRegiao() {
+    const vistos = new Set();
+    for (const u of V.usuarios || []) if (u && u.uid) vistos.add(u.uid);
+    if (uid()) vistos.add(uid());
+    return vistos.size;
+  }
+  function htmlJovensRegiao() {
+    const total = totalJovensRegiao();
+    const comFigurinha = (V.usuarios || [])
+      .filter(u => (u.dados.figurinhas || []).length).length;
+    return `<div class="cartao v28-jovens">
+      <div class="v28-jovens-numero">${total}</div>
+      <div class="cresce"><h2>👥 Jovens na região</h2>
+        <p class="sub">${total === 1
+          ? "1 jovem já entrou no Esportes FJU de " + esc(regiaoNome()) + "."
+          : total + " jovens já entraram no Esportes FJU de " + esc(regiaoNome()) + "."}
+          ${comFigurinha ? comFigurinha + " já têm figurinha no álbum." : ""}
+          Convide um amigo e esse número cresce!</p>
+        <button type="button" class="btn pequeno claro" data-v27-ir="amigos">
+          👥 Desafio dos amigos</button></div></div>`;
+  }
+
+  /* ---- 3. desafio dos amigos: código próprio + link ?convite=CODIGO ---- */
+  function normalizarCodigoConvite(codigo) {
+    return String(codigo || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+  }
+  async function garantirCodigoConvite() {
+    if (!V.meu || !uid()) return "";
+    if (V.meu.codigoConviteAmigo) return V.meu.codigoConviteAmigo;
+    const usados = new Set((V.usuarios || [])
+      .map(u => normalizarCodigoConvite(u.dados.codigoConviteAmigo || u.dados.codigoConvite)).filter(Boolean));
+    const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    let codigo = "";
+    do {
+      codigo = "";
+      const rnd = new Uint32Array(6);
+      if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(rnd);
+      else for (let i = 0; i < 6; i++) rnd[i] = Math.floor(Math.random() * 1e9);
+      for (const v of rnd) codigo += chars[v % chars.length];
+    } while (usados.has(codigo));
+    V.meu.codigoConviteAmigo = codigo;
+    registrarHistorico("convite",
+      "Criou o código de convite " + codigo + " do desafio dos amigos");
+    await salvarMeu().catch(() => {});
+    return codigo;
+  }
+  function linkDesafioAmigos() {
+    return location.origin + location.pathname
+      + "?convite=" + encodeURIComponent(V.meu ? V.meu.codigoConviteAmigo || "" : "");
+  }
+  function amigosQueEntraram() {
+    const meuCodigo = normalizarCodigoConvite(V.meu && V.meu.codigoConviteAmigo);
+    if (!meuCodigo) return [];
+    return (V.usuarios || []).filter(u => u.uid !== uid()
+      && normalizarCodigoConvite(u.dados.convidadoPor) === meuCodigo);
+  }
+  /* lê o convite guardado (veio da URL ou digitado) e resgata uma vez:
+     grava convidadoPor no meu documento + figurinha esp:convite */
+  async function processarConvitePendente() {
+    if (!V.meu || !uid() || V.processandoConvite) return false;
+    const pendente = normalizarCodigoConvite(LS.get("v28ConvitePendente", ""));
+    if (!pendente) return false;
+    if (V.meu.convidadoPor) { LS.del("v28ConvitePendente"); return false; }
+    if (pendente === normalizarCodigoConvite(V.meu.codigoConviteAmigo)) {
+      LS.del("v28ConvitePendente");
+      return false;
+    }
+    const dono = (V.usuarios || []).find(u => u.uid !== uid()
+      && normalizarCodigoConvite(u.dados.codigoConviteAmigo || u.dados.codigoConvite) === pendente);
+    if (!dono) return false; /* código de outra região: fica guardado */
+    V.processandoConvite = true;
+    try {
+      V.meu.convidadoPor = pendente;
+      V.meu.conviteResgatadoEm = Date.now();
+      const nova = ganharFigurinha("esp:convite");
+      V.meu.pontos = (V.meu.pontos || 0) + 20;
+      registrarHistorico("convite", "Entrou pelo convite de "
+        + (dono.dados.nome || "um amigo") + " (código " + pendente + ")"
+        + (nova ? " e ganhou a figurinha do convite" : "") + " +20 pontos");
+      const salvou = await salvarMeu();
+      if (salvou) LS.del("v28ConvitePendente");
+      toast("🎉 Convite resgatado! Você entrou pelo convite de "
+        + (dono.dados.nome || "um amigo") + ": +20 pontos"
+        + (nova ? " e figurinha nova no álbum!" : "!"));
+      return true;
+    } finally { V.processandoConvite = false; }
+  }
+  function htmlAmigosHome() {
+    const amigos = amigosQueEntraram();
+    const podeResgatar = amigos.length >= 1
+      && !(V.meu.figurinhas || []).includes("esp:amigos");
+    return `<div class="cartao"><h2>👥 Desafio dos amigos</h2>
+      <p class="sub">Seu código de convite é
+        <strong class="v28-codigo-inline">${esc(V.meu.codigoConviteAmigo || "…")}</strong>.
+        ${amigos.length
+          ? amigos.length + " amigo(s) já entraram pelo seu convite: "
+            + esc(amigos.map(u => u.dados.nome || "Sem nome").join(", ")) + "."
+          : "Nenhum amigo entrou pelo seu convite ainda. Compartilhe seu link!"}
+        ${podeResgatar ? "Você já pode resgatar a figurinha do desafio!" : ""}</p>
+      <button type="button" class="btn claro" data-v27-ir="amigos">
+        ${podeResgatar ? "🃏 Resgatar minha figurinha" : "Compartilhar meu convite"}</button></div>`;
+  }
+  async function telaAmigos() {
+    abrirTela("amigos", carregandoHtml("Desafio dos amigos"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    await garantirCodigoConvite().catch(() => {});
+    await processarConvitePendente().catch(() => {});
+    const amigos = amigosQueEntraram();
+    const link = linkDesafioAmigos();
+    const temFigurinhaAmigos = (V.meu.figurinhas || []).includes("esp:amigos");
+    const quemMeConvidou = V.meu.convidadoPor
+      ? (V.usuarios || []).find(u =>
+          normalizarCodigoConvite(u.dados.codigoConviteAmigo || u.dados.codigoConvite)
+            === normalizarCodigoConvite(V.meu.convidadoPor)) : null;
+    abrirTela("amigos", cabecalho("👥 Desafio dos amigos",
+        "Convide amigos e ganhem figurinha juntos", "v2.8")
+      + `<div class="cartao" style="text-align:center">
+           <h2>Seu código de convite</h2>
+           <p class="v27-codigo">${esc(V.meu.codigoConviteAmigo || "…")}</p>
+           <p class="sub">Mande este link para um amigo. Quando ele entrar
+             com o Google e escolher a região, o convite é resgatado
+             sozinho: ele ganha a figurinha do convite e você libera a
+             figurinha do desafio dos amigos.</p>
+           <p class="v28-link-convite">${esc(link)}</p>
+           <div class="v27-linha-acoes" style="justify-content:center">
+             <button class="btn pequeno claro" data-v28="convite-copiar">Copiar link</button>
+             <button class="btn pequeno claro" data-v28="convite-compartilhar">Compartilhar</button>
+             <button class="btn pequeno claro" data-v28="codigo-copiar">Copiar código</button>
+           </div></div>`
+      + `<div class="cartao"><h2>🎉 Amigos que entraram pelo seu convite: ${amigos.length}</h2>`
+      + (amigos.length
+          ? amigos.map(u => `<div class="v27-item"><div class="cresce">
+              <strong>${esc(u.dados.nome || "Sem nome")}</strong>
+              <div class="mini">entrou pelo seu código ${esc(V.meu.codigoConviteAmigo)}${
+                u.dados.conviteResgatadoEm
+                  ? " em " + dataBR(new Date(u.dados.conviteResgatadoEm).toISOString()) : ""}</div>
+              </div><span>✅</span></div>`).join("")
+          : `<p class="sub">Ainda nenhum. Compartilhe seu link no WhatsApp
+              e chame a galera pro próximo jogo!</p>`)
+      + (temFigurinhaAmigos
+          ? `<p class="sub">🃏 Você já resgatou a figurinha
+              <strong>${esc(tituloFigurinha("esp:amigos"))}</strong>. Veja no álbum!</p>
+             <button class="btn claro" data-v27-ir="album">Ver meu álbum</button>`
+          : amigos.length >= 1
+            ? `<button class="btn" data-v28="amigos-resgatar">
+                 🃏 Resgatar figurinha do desafio (+30 pontos)</button>`
+            : `<p class="sub">Quando o primeiro amigo entrar pelo seu convite,
+                 o botão de resgatar a figurinha aparece aqui.</p>`)
+      + `</div>`
+      + (V.meu.convidadoPor
+          ? `<div class="cartao"><h2>🤝 Quem me convidou</h2>
+               <p class="sub">Você entrou pelo convite de
+               <strong>${esc(quemMeConvidou ? quemMeConvidou.dados.nome || "um amigo" : "um amigo")}</strong>
+               (código ${esc(V.meu.convidadoPor)})${
+                 V.meu.conviteResgatadoEm
+                   ? " em " + dataBR(new Date(V.meu.conviteResgatadoEm).toISOString()) : ""}.
+               A figurinha do convite já está no seu álbum.</p></div>`
+          : `<div class="cartao"><h2>🎟️ Recebeu um código de convite?</h2>
+               <p class="sub">Digite o código do amigo que te convidou para
+                 resgatar sua figurinha (uma vez só).</p>
+               <input class="campo" id="v28-convite-manual" maxlength="12"
+                 placeholder="Ex.: ABC234" style="text-transform:uppercase">
+               <button class="btn claro" data-v28="convite-manual">Resgatar convite</button></div>`));
+    ligarAtalhos(tela);
+    tela.querySelectorAll("[data-v28]").forEach(b => {
+      b.onclick = async () => {
+        const acao = b.dataset.v28;
+        if (acao === "convite-copiar") {
+          if (typeof copiarTextoSite === "function") copiarTextoSite(link);
+          else if (navigator.clipboard) navigator.clipboard.writeText(link).then(() => toast("Copiado!"));
+        } else if (acao === "codigo-copiar") {
+          if (typeof copiarTextoSite === "function") copiarTextoSite(V.meu.codigoConviteAmigo);
+        } else if (acao === "convite-compartilhar") {
+          const dados = { title: "Esportes FJU",
+            text: "Vem pro Esportes FJU comigo! Entra pelo meu convite (código "
+              + V.meu.codigoConviteAmigo + ") e a gente ganha figurinha:",
+            url: link };
+          if (navigator.share) { try { await navigator.share(dados); } catch (e) { /* cancelou */ } }
+          else if (typeof copiarTextoSite === "function") copiarTextoSite(link);
+        } else if (acao === "amigos-resgatar") {
+          if (!amigosQueEntraram().length) { toast("Nenhum amigo entrou pelo seu convite ainda."); return; }
+          if (ganharFigurinha("esp:amigos")) {
+            V.meu.pontos = (V.meu.pontos || 0) + 30;
+            registrarHistorico("convite",
+              "Resgatou a figurinha do desafio dos amigos (+30 pontos)");
+            await salvarMeu();
+            toast("🃏 Figurinha do desafio dos amigos resgatada! +30 pontos");
+          } else toast("Você já resgatou essa figurinha. 🃏");
+          telaAmigos();
+        } else if (acao === "convite-manual") {
+          const codigo = normalizarCodigoConvite(
+            tela.querySelector("#v28-convite-manual").value);
+          if (!codigo) { toast("Digite o código do convite."); return; }
+          if (codigo === normalizarCodigoConvite(V.meu.codigoConviteAmigo)) {
+            toast("Esse é o seu próprio código. Peça o código de um amigo. 😉");
+            return;
+          }
+          LS.set("v28ConvitePendente", codigo);
+          const ok = await processarConvitePendente();
+          if (!ok) {
+            LS.del("v28ConvitePendente");
+            toast("Código não encontrado nesta região. Confira o código e a região escolhida.");
+          } else telaAmigos();
+        }
+      };
+    });
+  }
+
+  /* ---- 6. ranking das regiões (coleção rankingRegioes) ---- */
+  const mesAtualISO = () => {
+    const d = new Date();
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+  };
+  async function carregarRankingRegioes(forcar) {
+    if (!forcar && V.rankingRegioes && Date.now() - V.rankingEm < 300000) {
+      return V.rankingRegioes;
+    }
+    try {
+      const docs = await dbList("rankingRegioes");
+      V.rankingRegioes = docs.map(d => ({
+        regiaoId: d.regiaoId || d._id,
+        regiaoNome: d.regiaoNome || d.nome || d.regiaoId || d._id,
+        mes: d.mes || "",
+        total: Number(d.presencas !== undefined ? d.presencas : (d.total !== undefined ? d.total : d.jovens)) || 0,
+        pontos: Number(d.pontos) || 0,
+        atualizadoEm: d.atualizadoEm || 0,
+      }));
+      V.rankingEm = Date.now();
+      guardarCacheLocal();
+    } catch (e) {
+      const cache = lerCacheLocal();
+      V.rankingRegioes = V.rankingRegioes
+        || (cache && Array.isArray(cache.rankingRegioes) ? cache.rankingRegioes : []);
+    }
+    return V.rankingRegioes;
+  }
+  function rankingDoMes() {
+    const lista = (V.rankingRegioes || []).slice();
+    const mes = mesAtualISO();
+    const doMes = lista.filter(r => r.mes === mes);
+    const usar = doMes.length ? doMes : lista;
+    return {
+      mes: doMes.length ? mes : (usar[0] && usar[0].mes) || mes,
+      itens: usar.sort((a, b) => b.total - a.total || b.pontos - a.pontos),
+    };
+  }
+  function htmlRankingRegioesHome() {
+    const { mes, itens } = rankingDoMes();
+    if (!itens.length) return "";
+    return `<div class="cartao"><h2>🏅 Ranking das regiões (${esc(mes)})</h2>`
+      + itens.slice(0, 3).map((r, i) =>
+          `<div class="v27-item"><span class="pos" style="font-weight:900;color:var(--verde);min-width:34px;text-align:center">${i + 1}º</span>
+             <div class="cresce"><strong>${esc(r.regiaoNome)}${r.regiaoId === regiaoId() ? " (sua região)" : ""}</strong>
+               <div class="mini">${r.total} presença(s) no mês${r.pontos ? " • " + r.pontos + " pontos" : ""}</div></div>
+             <strong>${r.total}</strong></div>`).join("")
+      + `<button type="button" class="btn claro" data-v27-ir="ranking">
+           Ver ranking completo</button></div>`;
+  }
+  async function telaRankingRegioes() {
+    abrirTela("ranking", carregandoHtml("Ranking das regiões"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    await carregarRankingRegioes(true).catch(() => {});
+    const { mes, itens } = rankingDoMes();
+    const mesISO = mesAtualISO(); const totalMinha = Object.values(V.estado.presencas || {}).reduce((s,dias)=>s+(Array.isArray(dias)?dias.filter(d=>String(d).startsWith(mesISO)).length:0),0);
+    const pontosMinha = (V.usuarios || [])
+      .reduce((s, u) => s + (u.dados.pontos || 0), 0);
+    const minhaPublicada = itens.find(r => r.regiaoId === regiaoId());
+    abrirTela("ranking", cabecalho("🏅 Ranking das regiões",
+        "Presenças por região no mês de " + mes, "v2.8")
+      + `<div class="cartao"><h2>Regiões no mês (${esc(mes)})</h2>
+           <p class="sub">Cada líder publica o total de presenças da sua região
+             no mês. Quem tem mais presença fica na frente!</p>`
+      + (itens.length
+          ? `<div class="v27-ranking">` + itens.map((r, i) =>
+              `<div class="v27-item"><span class="pos">${i + 1}º</span>
+                 <div class="cresce"><strong>${esc(r.regiaoNome)}${r.regiaoId === regiaoId() ? " (sua região)" : ""}</strong>
+                   <div class="mini">${r.total} presença(s) no mês${r.pontos ? " • " + r.pontos + " pontos somados" : ""}${
+                     r.atualizadoEm ? " • publicado em "
+                       + dataBR(new Date(r.atualizadoEm).toISOString()) : ""}</div></div>
+                 <strong>${r.total}</strong></div>`).join("") + `</div>`
+          : `<p class="sub">Nenhuma região publicou o total deste mês ainda.</p>`)
+      + `</div>`
+      + `<div class="cartao"><h2>📍 ${esc(regiaoNome())} agora</h2>
+           <p class="sub">Presenças neste mês: <strong>${totalMinha}</strong>
+             • pontos somados da galera: <strong>${pontosMinha}</strong>
+             ${minhaPublicada
+               ? "• publicado no ranking: <strong>" + minhaPublicada.total + "</strong>"
+               : "• ainda não publicado neste mês"}</p>`
+      + (ehAdmin()
+          ? `<button class="btn" data-v28="ranking-publicar">
+               📣 Publicar total do mês da minha região (${totalMinha} presenças)</button>
+             <p class="sub">Só líder/ADM publica. Publicar de novo atualiza o total.</p>`
+          : `<p class="sub">O líder/ADM publica o total da região no ranking.</p>`)
+      + `</div>`);
+    const btn = tela.querySelector('[data-v28="ranking-publicar"]');
+    if (btn) btn.onclick = async () => {
+      const doc = {
+        regiaoId: regiaoId(), regiaoNome: regiaoNome(), mes: mesAtualISO(),
+        presencas: totalMinha, total: totalMinha, jovens: totalJovensRegiao(), pontos: pontosMinha,
+        atualizadoEm: Date.now(),
+      };
+      try {
+        await dbSet(`rankingRegioes/${regiaoId()}`, doc);
+        V.rankingRegioes = (V.rankingRegioes || [])
+          .filter(r => r.regiaoId !== regiaoId()).concat([doc]);
+        V.rankingEm = Date.now();
+        guardarCacheLocal();
+        toast("🏅 Total do mês publicado no ranking das regiões!");
+        telaRankingRegioes();
+      } catch (e) {
+        toast(navigator.onLine
+          ? "Não consegui publicar agora (a central pode ainda não ter liberado o ranking). Tente de novo depois."
+          : "Sem internet: publique quando a internet voltar.");
+      }
+    };
+  }
+
+  /* ---- 7. foto da torcida com moldura (foto + nome do time) ---- */
+  function canvasFotoTorcida(img, nomeTime, logo) {
+    const c = document.createElement("canvas");
+    c.width = 1080; c.height = 1350;
+    const ctx = c.getContext("2d");
+    fundoGradiente(ctx, 1080, 1350, ["#07502a", "#0b6b34", "#2e9e5b"]);
+    const x = 70, y = 70, w = 940, h = 940;
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, 52); else ctx.rect(x, y, w, h);
+    ctx.clip();
+    if (img) {
+      const escala = Math.max(w / img.width, h / img.height);
+      const iw = img.width * escala, ih = img.height * escala;
+      ctx.drawImage(img, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih);
+    } else {
+      ctx.fillStyle = "rgba(255,255,255,.16)";
+      ctx.fillRect(x, y, w, h);
+      textoCentrado(ctx, "📸", 540, 470, "220px system-ui,sans-serif", "#ffffff");
+      textoCentrado(ctx, "Sua foto da torcida aqui", 540, 640,
+        "800 52px system-ui,sans-serif", "#ffffff", 860);
+    }
+    ctx.restore();
+    ctx.strokeStyle = "#ffd54d"; ctx.lineWidth = 12;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, 52); else ctx.rect(x, y, w, h);
+    ctx.stroke();
+    /* logo real do Esportes FJU no canto da moldura */
+    if (logo) {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(168, 168, 86, 0, Math.PI * 2); ctx.clip();
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(82, 82, 172, 172);
+      ctx.drawImage(logo, 82, 82, 172, 172);
+      ctx.restore();
+      ctx.strokeStyle = "#ffd54d"; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.arc(168, 168, 86, 0, Math.PI * 2); ctx.stroke();
+    }
+    textoCentrado(ctx, "📣 TORCIDA", 540, 1078,
+      "900 46px system-ui,sans-serif", "#ffd54d", 960);
+    textoCentrado(ctx, (nomeTime || "Meu time").toUpperCase(), 540, 1168,
+      "900 84px system-ui,sans-serif", "#ffffff", 960);
+    textoCentrado(ctx, "ESPORTES FJU • " + regiaoNome().toUpperCase(), 540, 1268,
+      "800 42px system-ui,sans-serif", "#ffffff", 960);
+    return c;
+  }
+  async function compartilharCanvas(canvas, nomeArquivo, texto) {
+    try {
+      const blob = await new Promise(res => canvas.toBlob(res, "image/png"));
+      const arquivo = blob && window.File
+        ? new File([blob], nomeArquivo, { type: "image/png" }) : null;
+      if (arquivo && navigator.share
+          && (!navigator.canShare || navigator.canShare({ files: [arquivo] }))) {
+        await navigator.share({ title: "Foto da torcida — Esportes FJU",
+          text: texto || "Minha foto da torcida no Esportes FJU! 📣",
+          files: [arquivo] });
+        return true;
+      }
+    } catch (e) { if (e && e.name === "AbortError") return true; }
+    baixarCanvas(canvas, nomeArquivo);
+    toast("Compartilhar direto não deu neste aparelho: baixei a foto para você enviar. 📸");
+    return false;
+  }
+  function htmlFotoTorcida() {
+    return `<div class="cartao"><h2>📸 Foto da torcida com moldura</h2>
+      <p class="sub">Escolha sua foto, escreva o nome do seu time e baixe ou
+        compartilhe com a moldura do Esportes FJU. A foto
+        <strong>não sobe</strong> para a central: fica só no seu aparelho.</p>
+      <label class="rotulo">Sua foto</label>
+      <input class="campo" type="file" id="v28-torcida-foto" accept="image/*">
+      <label class="rotulo">Nome do seu time</label>
+      <input class="campo" id="v28-torcida-time" maxlength="40"
+        placeholder="Ex.: Guerreiros da Fé"
+        value="${esc(LS.get("v28TimeTorcida", ""))}">
+      <div id="v28-torcida-previa"></div>
+      <div class="v27-linha-acoes">
+        <button class="btn pequeno claro" data-v28-torcida="gerar">🖼️ Gerar moldura</button>
+        <button class="btn pequeno claro" data-v28-torcida="baixar">⬇️ Baixar foto</button>
+        <button class="btn pequeno claro" data-v28-torcida="compartilhar">📤 Compartilhar</button>
+      </div></div>`;
+  }
+  function ligarFotoTorcida(raiz) {
+    const fotoInput = raiz.querySelector("#v28-torcida-foto");
+    const timeInput = raiz.querySelector("#v28-torcida-time");
+    const previa = raiz.querySelector("#v28-torcida-previa");
+    if (!fotoInput || !timeInput || !previa) return;
+    let fotoImg = null, logoImg = null, canvasAtual = null, registrou = false;
+    const gerar = () => {
+      const nomeTime = timeInput.value.trim();
+      LS.set("v28TimeTorcida", nomeTime);
+      canvasAtual = canvasFotoTorcida(fotoImg, nomeTime, logoImg);
+      canvasAtual.className = "v27-canvas-previa";
+      previa.innerHTML = "";
+      previa.appendChild(canvasAtual);
+      return canvasAtual;
+    };
+    const registrarSeFoto = () => {
+      if (fotoImg && !registrou && V.meu) {
+        registrou = true;
+        registrarHistorico("torcida", "Criou a foto da torcida com moldura"
+          + (timeInput.value.trim() ? " do time " + timeInput.value.trim() : ""));
+        salvarMeu().catch(() => {});
+      }
+    };
+    const logo = new Image();
+    logo.onload = () => { logoImg = logo; if (document.body.contains(previa)) gerar(); };
+    logo.onerror = () => { if (document.body.contains(previa)) gerar(); };
+    logo.src = "icons/logo.png?v=2";
+    gerar();
+    fotoInput.onchange = () => {
+      const arquivo = fotoInput.files && fotoInput.files[0];
+      if (!arquivo) return;
+      const url = URL.createObjectURL(arquivo);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        fotoImg = img; registrou = false;
+        gerar();
+        toast("Foto na moldura! Confira e baixe ou compartilhe. 📸");
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); toast("Não consegui ler essa foto."); };
+      img.src = url;
+    };
+    timeInput.oninput = () => gerar();
+    raiz.querySelectorAll("[data-v28-torcida]").forEach(b => {
+      b.onclick = async () => {
+        const canvas = gerar();
+        if (b.dataset.v28Torcida === "gerar") {
+          registrarSeFoto();
+          toast(fotoImg ? "Moldura gerada! 📸" : "Escolha sua foto para completar a moldura. 📸");
+        } else if (b.dataset.v28Torcida === "baixar") {
+          registrarSeFoto();
+          baixarCanvas(canvas, "foto-torcida-fju.png");
+          toast("Foto da torcida baixada! 📸");
+        } else if (b.dataset.v28Torcida === "compartilhar") {
+          registrarSeFoto();
+          await compartilharCanvas(canvas, "foto-torcida-fju.png",
+            "Torcendo pelo " + (timeInput.value.trim() || "meu time")
+            + " no Esportes FJU! 📣");
+        }
+      };
+    });
+  }
+  async function telaFotoTorcida() {
+    abrirTela("torcida", carregandoHtml("Foto da torcida"));
+    await carregar();
+    abrirTela("torcida", cabecalho("📸 Foto da torcida",
+        "Sua foto com a moldura do Esportes FJU", "v2.8")
+      + htmlFotoTorcida()
+      + `<div class="cartao"><h2>🃏 Quer mais?</h2>
+           <p class="sub">No álbum tem sua carta do jogador e as figurinhas
+             para baixar e compartilhar também.</p>
+           <button class="btn claro" data-v27-ir="album">Abrir meu álbum</button></div>`);
+    ligarAtalhos(tela);
+    ligarFotoTorcida(tela);
+  }
+
+  /* ---- 8. lembrete de treino: Sim/Não, contagens, nomes (admin) ---- */
+  function proximosTreinos() {
+    const hoje = hojeISO();
+    return (V.estado.treinos || []).filter(t => t.data >= hoje)
+      .sort((a, b) => String(a.data).localeCompare(String(b.data)));
+  }
+  function contagensTreino(treinoId) {
+    let sim = 0, nao = 0;
+    const nomesSim = [];
+    for (const u of V.usuarios || []) {
+      const r = (u.dados.treinoRespostas || {})[treinoId];
+      if (r === "sim") { sim++; nomesSim.push(u.dados.nome || "Sem nome"); }
+      else if (r === "nao") nao++;
+    }
+    return { sim, nao, nomesSim };
+  }
+  function htmlLembreteTreino(treino) {
+    const minha = (V.meu.treinoRespostas || {})[treino.id] || "";
+    const c = contagensTreino(treino.id);
+    return `<div class="v28-treino">
+      <div class="v27-item">${caixaData(treino.data)}
+        <div class="cresce"><strong>🏃 ${esc(treino.titulo || "Treino")}</strong>
+          <div class="mini">${esc([treino.modalidade, treino.hora, treino.local]
+            .filter(Boolean).join(" • "))}</div>
+          <div class="mini">Você vai? <strong>${c.sim} sim</strong> • ${c.nao} não</div>
+        </div></div>
+      <div class="v28-sim-nao">
+        <button type="button" class="v28-btn-sim ${minha === "sim" ? "sel" : ""}"
+          data-v28-treino="${esc(treino.id)}:sim">✅ Sim, eu vou (${c.sim})</button>
+        <button type="button" class="v28-btn-nao ${minha === "nao" ? "sel" : ""}"
+          data-v28-treino="${esc(treino.id)}:nao">❌ Não vou (${c.nao})</button>
+      </div>
+      ${minha ? `<p class="sub">Sua resposta: <strong>${minha === "sim" ? "Sim ✅" : "Não ❌"}</strong>
+        — toque no outro botão para trocar.</p>` : ""}
+      ${ehAdmin() && c.nomesSim.length
+        ? `<p class="sub">✅ Confirmados (só líder/ADM vê): ${esc(c.nomesSim.join(", "))}</p>` : ""}
+    </div>`;
+  }
+  function htmlLembreteTreinoHome() {
+    const treinos = proximosTreinos();
+    if (!treinos.length) return "";
+    return `<div class="cartao"><h2>⏰ Lembrete de treino</h2>`
+      + htmlLembreteTreino(treinos[0])
+      + (treinos.length > 1
+          ? `<button type="button" class="btn claro" data-v27-ir="eventos">
+               Ver todos os treinos (${treinos.length})</button>` : "")
+      + `</div>`;
+  }
+  function ligarTreinoRespostas(raiz, redesenhar) {
+    (raiz || tela).querySelectorAll("[data-v28-treino]").forEach(b => {
+      b.onclick = async () => {
+        const [treinoId, resposta] = b.dataset.v28Treino.split(":");
+        if (!V.meu.treinoRespostas) V.meu.treinoRespostas = {};
+        const antes = V.meu.treinoRespostas[treinoId];
+        V.meu.treinoRespostas[treinoId] = resposta;
+        if (antes !== resposta) {
+          const treino = (V.estado.treinos || []).find(t => t.id === treinoId);
+          registrarHistorico("treino", "Respondeu " + (resposta === "sim" ? "Sim" : "Não")
+            + " ao lembrete do " + ((treino && treino.titulo) || "treino")
+            + (treino && treino.data ? " de " + dataBR(treino.data) : ""));
+        }
+        const salvou = await salvarMeu();
+        await carregarUsuarios(true).catch(() => {});
+        toast(resposta === "sim"
+          ? "✅ Beleza! Você confirmou que vai ao treino."
+          : "Resposta registrada. Na próxima você vai! 💪");
+        if (!salvou && !navigator.onLine) {
+          toast("Sem internet: resposta guardada neste aparelho.");
+        }
+        if (redesenhar) redesenhar();
+      };
+    });
+  }
+
+  /* ---- 9. histórico pessoal ---- */
+  function itensHistorico() {
+    const itens = [];
+    const juntar = (ts, icone, texto) => itens.push({ ts: ts || 0, icone, texto });
+    for (const h of V.meu.historico || []) {
+      juntar(h.ts, { convite: "👥", treino: "🏃", torcida: "📸",
+        pontos: "⭐", presenca: "✅" }[h.tipo] || "•", h.texto);
+    }
+    const minhaPresenca = Object.values(V.estado.presencas || {})
+      .find(p => norm(p.nome) === norm(meuNome()));
+    for (const dia of (minhaPresenca && minhaPresenca.dias) || []) {
+      juntar(Date.parse(dia + "T12:00:00"), "✅",
+        "Presença registrada em " + dataBR(dia));
+    }
+    const porId = {};
+    for (const ev of (V.estado.eventos || []).concat(V.estado.treinos || [],
+        V.estado.amistosos || [])) porId[ev.id] = ev;
+    for (const idEv of V.meu.queroIr || []) {
+      const ev = porId[idEv];
+      if (ev) juntar(Date.parse((ev.data || hojeISO()) + "T12:00:00"), "📅",
+        "Marcou “Quero ir”: " + (ev.titulo || "Amistoso contra " + (ev.regiaoAdversaria || "outra região"))
+        + " (" + dataBR(ev.data) + ")");
+    }
+    for (const [treinoId, resposta] of Object.entries(V.meu.treinoRespostas || {})) {
+      const treino = porId[treinoId];
+      if (treino && !(V.meu.historico || []).some(h => h.tipo === "treino"
+          && h.texto.includes(dataBR(treino.data)))) {
+        juntar(Date.parse((treino.data || hojeISO()) + "T12:00:00"), "🏃",
+          "Lembrete de treino (" + (treino.titulo || "Treino") + ", "
+          + dataBR(treino.data) + "): respondeu " + (resposta === "sim" ? "Sim ✅" : "Não ❌"));
+      }
+    }
+    if (V.meu.convidadoPor && !V.meu.conviteResgatadoEm) {
+      juntar(0, "👥", "Entrou pelo convite de um amigo (código " + V.meu.convidadoPor + ")");
+    }
+    const amigos = amigosQueEntraram();
+    if (amigos.length) {
+      juntar(0, "🎉", amigos.length + " amigo(s) entraram pelo seu convite: "
+        + amigos.map(u => u.dados.nome || "Sem nome").join(", "));
+    }
+    if (V.meu.quizSemana) juntar(0, "🧠", "Quiz bíblico da semana " + V.meu.quizSemana
+      + (V.meu.quizAcertou ? " — acertou! ✅" : " — participou"));
+    if (V.meu.quemSemana) juntar(0, "🕵️", "Quem sou eu? da semana " + V.meu.quemSemana
+      + (V.meu.quemAcertou ? " — acertou! ✅" : " — participou"));
+    if (V.meu.desafioSemana) juntar(0, "🔥", "Desafio da semana " + V.meu.desafioSemana + " concluído");
+    if (V.meu.missaoSemana) juntar(0, "🕶️", "Missão secreta da semana " + V.meu.missaoSemana + " cumprida");
+    if (V.meu.votoEnquete >= 0 && V.estado.enquete
+        && (V.estado.enquete.opcoes || [])[V.meu.votoEnquete]) {
+      juntar(0, "🗳️", "Votou na enquete: " + V.estado.enquete.opcoes[V.meu.votoEnquete]);
+    }
+    if (V.meu.palpite) juntar(0, "🔮", "Palpite do campeão: " + V.meu.palpite);
+    if (V.meu.torcida) juntar(0, "📣", V.meu.torcida + " toque(s) de torcida");
+    if (V.meu.avaliacao) juntar(0, "⭐", "Avaliou o evento com " + V.meu.avaliacao + " estrela(s)");
+    if (V.meu.espera) juntar(V.meu.espera.ts, "⏳",
+      "Entrou na lista de espera de " + V.meu.espera.modalidade);
+    for (const codigo of V.meu.figurinhas || []) {
+      juntar(0, "🃏", "Figurinha no álbum: " + tituloFigurinha(codigo));
+    }
+    for (const medalha of V.meu.medalhas || []) {
+      juntar(0, "🎖️", "Medalha conquistada: " + medalha);
+    }
+    return itens.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  }
+  async function telaHistorico() {
+    abrirTela("historico", carregandoHtml("Meu histórico"));
+    await carregar(); await carregarUsuarios().catch(() => {});
+    const nivel = nivelDe(V.meu.pontos || 0);
+    const itens = itensHistorico();
+    const minhaPresenca = Object.values(V.estado.presencas || {})
+      .find(p => norm(p.nome) === norm(meuNome()));
+    abrirTela("historico", cabecalho("🕘 Meu histórico",
+        "Tudo que você já fez no Esportes FJU", "v2.8")
+      + `<div class="cartao"><h2>${esc(meuNome())}</h2>
+           <p class="sub">${esc(regiaoNome())} •
+             <span class="v27-selo-nivel ${nivel.classe}">Nível ${nivel.nome}</span></p>
+           <div class="v28-resumo">
+             <div><strong>${V.meu.pontos || 0}</strong><span>pontos</span></div>
+             <div><strong>${(V.meu.figurinhas || []).length}</strong><span>figurinhas</span></div>
+             <div><strong>${(V.meu.medalhas || []).length}</strong><span>medalhas</span></div>
+             <div><strong>${minhaPresenca ? (minhaPresenca.dias || []).length : 0}</strong><span>presenças</span></div>
+             <div><strong>${amigosQueEntraram().length}</strong><span>amigos convidados</span></div>
+             <div><strong>${Object.keys(V.meu.treinoRespostas || {}).length}</strong><span>treinos respondidos</span></div>
+           </div>
+           <div class="v27-linha-acoes">
+             <button class="btn pequeno claro" data-v27-ir="perfil">⭐ Meu perfil</button>
+             <button class="btn pequeno claro" data-v27-ir="album">🃏 Meu álbum</button>
+             <button class="btn pequeno claro" data-v27-ir="amigos">👥 Desafio dos amigos</button>
+           </div></div>`
+      + `<div class="cartao"><h2>🕘 Linha do tempo</h2>`
+      + (itens.length
+          ? itens.map(item => `<div class="v27-item">
+              <span class="v28-historico-icone">${item.icone}</span>
+              <div class="cresce"><strong>${esc(item.texto)}</strong>
+                ${item.ts ? `<div class="mini">${dataBR(new Date(item.ts).toISOString())}</div>` : ""}
+              </div></div>`).join("")
+          : `<p class="sub">Seu histórico está começando: participe do quiz,
+              confirme presença no treino e convide um amigo!</p>`)
+      + `</div>`);
+    ligarAtalhos(tela);
+  }
+
+  /* ---- 10. offline: banner + dados guardados ---- */
+  function htmlOfflineCard() {
+    const cache = lerCacheLocal();
+    const online = navigator.onLine;
+    return `<div class="cartao"><h2>${online ? "🌐 Você está online" : "📴 Você está sem internet"}</h2>
+      <p class="sub">${online
+        ? "Tudo sincronizado com a central."
+        : "Mostrando os dados guardados neste aparelho. O que você fizer fica guardado e sobe quando a internet voltar."}
+        ${cache && cache.ts
+          ? " Última cópia guardada: " + new Date(cache.ts).toLocaleString("pt-BR") + "."
+          : ""}
+        ${LS.get("v28MeuPendente", null)
+          ? " Há alterações suas esperando a internet voltar para subir." : ""}</p></div>`;
+  }
+  function aplicarBannerOffline(voltouAgora) {
+    let banner = document.querySelector("#v28-offline-banner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "v28-offline-banner";
+      banner.setAttribute("role", "status");
+      banner.setAttribute("aria-live", "polite");
+      document.body.appendChild(banner);
+    }
+    if (!navigator.onLine) {
+      banner.textContent = "📴 Sem internet — mostrando os dados guardados neste aparelho";
+      banner.className = "v28-offline-banner visivel";
+      document.documentElement.classList.add("v28-sem-internet");
+    } else if (voltouAgora) {
+      banner.textContent = "✅ Internet voltou — sincronizando…";
+      banner.className = "v28-offline-banner visivel voltou";
+      /* mantém o espaço reservado enquanto o aviso está visível,
+         para não cobrir o topo/logo */
+      document.documentElement.classList.add("v28-sem-internet");
+      clearTimeout(banner._timer);
+      banner._timer = setTimeout(() => {
+        banner.className = "v28-offline-banner";
+        document.documentElement.classList.remove("v28-sem-internet");
+      }, 3500);
+    } else {
+      banner.className = "v28-offline-banner";
+      document.documentElement.classList.remove("v28-sem-internet");
+    }
+  }
+  async function sincronizarPendente() {
+    if (!navigator.onLine || !V.meu || !uid()) return;
+    if (!LS.get("v28MeuPendente", null)) return;
+    if (await salvarMeu()) toast("✅ Suas alterações guardadas subiram para a central.");
+  }
+  function iniciarOffline() {
+    aplicarBannerOffline(false);
+    window.addEventListener("offline", () => aplicarBannerOffline(false));
+    window.addEventListener("online", () => {
+      aplicarBannerOffline(true);
+      sincronizarPendente().catch(() => {});
+      if (uid() && regiaoId()) {
+        carregar(true).then(() => carregarUsuarios(true)).catch(() => {});
+      }
     });
   }
 
@@ -2475,12 +3324,12 @@
              <button class="btn pequeno claro" data-v27-ir="presenca">Presença</button>
              <button class="btn pequeno claro" data-v27-ir="eventos">Eventos/espera</button>
            </div></div>`
-      + `<div class="cartao"><h2>📖 Versículo da semana e roleta</h2>
-           <p class="sub">${V.estado.versiculo
-             ? "Atual: “" + esc(V.estado.versiculo.texto) + "” (" + esc(V.estado.versiculo.ref || "") + ")"
-             : "Nenhum versículo publicado."}
-             Roleta com ${(V.estado.versiculos || []).length} versículo(s).</p>
-           <button class="btn claro" data-v27="versiculo">Editar versículo e roleta</button></div>`
+      + `<div class="cartao"><h2>📖 Versículo do dia (automático) e roleta</h2>
+           <p class="sub">O versículo do dia muda sozinho pela data, girando
+             entre os versículos da região (com lista embutida de reserva).
+             Hoje: “${esc(versiculoDoDia().texto)}” (${esc(versiculoDoDia().ref || "")}).
+             Roleta com ${(V.estado.versiculos || []).length} versículo(s) da região.</p>
+           <button class="btn claro" data-v27="versiculo">Editar versículos da região</button></div>`
       + `<div class="cartao"><h2>🏆 Data do torneio (contagem regressiva)</h2>
            <p class="sub">${V.estado.torneioData
              ? "Torneio em " + esc(new Date(V.estado.torneioData).toLocaleString("pt-BR"))
@@ -2518,8 +3367,8 @@
              A limpeza roda quando o líder/ADM abre o site.</p></div>`);
     ligarAtalhos(tela);
     ligarAcoes({
-      "versiculo": () => formV27("Versículo da semana e roleta", [
-        { id: "texto", rotulo: "Versículo da semana", tipo: "textarea", linhas: 2,
+      "versiculo": () => formV27("Versículos da região (dia automático + roleta)", [
+        { id: "texto", rotulo: "Versículo em destaque da região", tipo: "textarea", linhas: 2,
           valor: V.estado.versiculo && V.estado.versiculo.texto },
         { id: "ref", rotulo: "Referência (ex.: Salmos 28:7)",
           valor: V.estado.versiculo && V.estado.versiculo.ref },
@@ -2617,10 +3466,11 @@
            </select></div>` : "")
       + (estado ? `<p class="sub" style="margin:0 4px 10px">Mostrando: ${esc(origem)}.
              Para se inscrever, votar e ganhar pontos, entre com o Google.</p>`
-          + (estado.versiculo && estado.versiculo.texto
+          + (versiculoDoDia(estado)
             ? `<div class="v27-versiculo"><div style="font-size:26px">📖</div>
-                 <p class="texto">“${esc(estado.versiculo.texto)}”</p>
-                 ${estado.versiculo.ref ? `<p class="ref">${esc(estado.versiculo.ref)}</p>` : ""}</div>` : "")
+                 <p class="ref" style="margin:0 0 4px">Versículo do dia • ${dataBR(hojeISO())}</p>
+                 <p class="texto">“${esc(versiculoDoDia(estado).texto)}”</p>
+                 ${versiculoDoDia(estado).ref ? `<p class="ref">${esc(versiculoDoDia(estado).ref)}</p>` : ""}</div>` : "")
           + (estado.fotoDia && estado.fotoDia.img
             ? `<div class="cartao v27-foto-dia"><h2>📸 Foto do dia</h2>
                  <img src="${estado.fotoDia.img}" alt="Foto do dia">
@@ -2660,7 +3510,14 @@
   }
 
   /* ---------------- início ---------------- */
+  /* desafio dos amigos: guarda o convite da URL (?convite=CODIGO) no
+     aparelho; ele é resgatado depois do login, na região escolhida */
+  try {
+    const conviteUrl = new URLSearchParams(location.search).get("convite");
+    if (conviteUrl) LS.set("v28ConvitePendente", normalizarCodigoConvite(conviteUrl));
+  } catch (e) { /* sem URL legível: segue sem convite */ }
   aplicarEscuro();
+  iniciarOffline();
   vigiarEntrada();
   /* se a tela inicial abriu antes deste arquivo carregar (login rápido/
      demonstração), monta o hub agora; nas próximas aberturas o gancho
@@ -2670,5 +3527,9 @@
     montarHome, abrir, voltar, telaVisitante,
     /* expostos para conferência/teste */
     _qrMatriz: qrMatriz, _estado: () => V.estado, _meu: () => V.meu,
+    _usuarios: () => V.usuarios, _versiculoDoDia: versiculoDoDia,
+    _totalJovensRegiao: totalJovensRegiao,
+    _amigosQueEntraram: amigosQueEntraram,
+    _rankingRegioes: () => V.rankingRegioes,
   };
 })();
