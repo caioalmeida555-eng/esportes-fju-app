@@ -1,8 +1,8 @@
 // Service worker leve do Esportes FJU: guarda a casca do site para abrir
 // rápido e funcionar como app na tela inicial. Dados vêm sempre da central.
-const CACHE = "esportes-fju-v28";
+const CACHE = "esportes-fju-v29";
 const CASCA = ["./", "index.html", "css/style.css", "js/config.js", "js/dados.js", "js/pdf-inscricoes.js", "js/jspdf.umd.min.js", "js/app.js", "js/v27.js", "css/v27.css",
-  "manifest.webmanifest", "video.html", "icons/logo.png?v=2", "icons/icon-192.png?v=2", "icons/icon-512.png?v=2"];
+  "manifest.webmanifest", "video.html", "icons/logo.png?v=2", "icons/icon-192.png?v=2", "icons/icon-512.png?v=2", "icons/escudos/esportes.jpg", "icons/escudos/cultura.jpg", "icons/escudos/midia.jpg", "icons/escudos/help.jpg", "icons/escudos/assistentes.jpg", "icons/escudos/uniforca.jpg", "icons/escudos/arcanjos.jpg", "icons/escudos/universitarios.jpg", "icons/escudos/atalaia.jpg"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(CASCA)).then(() => self.skipWaiting()));
 });
