@@ -173,3 +173,45 @@ html.v27-escuro .v27-escalacao .num{color:#7fd6a4}
 .v27-toggle-escuro{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));z-index:45;width:52px;height:52px;
   border-radius:50%;background:var(--verde-escuro);color:#fff;font-size:24px;
   box-shadow:0 4px 16px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center}
+
+/* ---------- v2.8: jovens, amigos, ranking, torcida, treino, histórico, offline ---------- */
+/* banner offline fixo no topo, respeitando a barra do celular (safe-area) */
+.v28-offline-banner{position:fixed;top:0;left:0;right:0;z-index:65;
+  transform:translateY(-110%);transition:transform .35s ease;
+  background:#8a5a00;color:#fff;font-weight:800;font-size:14px;text-align:center;
+  padding:calc(10px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+    10px calc(16px + env(safe-area-inset-left));
+  box-shadow:0 4px 16px rgba(0,0,0,.3)}
+.v28-offline-banner.visivel{transform:translateY(0)}
+.v28-offline-banner.voltou{background:var(--verde-escuro)}
+html.v28-sem-internet #app{padding-top:calc(46px + env(safe-area-inset-top))}
+html.v28-sem-internet #topo{top:calc(46px + env(safe-area-inset-top))}
+
+.v28-jovens{display:flex;gap:16px;align-items:center}
+.v28-jovens .cresce{flex:1;min-width:0}
+.v28-jovens-numero{background:linear-gradient(150deg,var(--verde-escuro),var(--verde-medio));
+  color:#fff;border-radius:22px;min-width:84px;min-height:84px;flex:none;
+  display:flex;align-items:center;justify-content:center;
+  font-size:40px;font-weight:900;box-shadow:var(--sombra)}
+.v28-codigo-inline{letter-spacing:.1em;color:var(--verde-escuro)}
+html.v27-escuro .v28-codigo-inline{color:#7fd6a4}
+.v28-link-convite{word-break:break-all;background:var(--circulo);border-radius:14px;
+  padding:10px 12px;font-size:13px;font-weight:700;margin-top:10px}
+html.v27-escuro .v28-link-convite{color:#d9f5e3}
+
+.v28-treino{border:2px solid var(--circulo);border-radius:20px;
+  padding:6px 14px 12px;margin-top:10px}
+.v28-sim-nao{display:flex;gap:10px;margin-top:8px}
+.v28-sim-nao button{flex:1;border-radius:16px;padding:13px 8px;font-size:15px;
+  font-weight:800;background:var(--cartao);border:2px solid var(--circulo);
+  color:var(--texto)}
+.v28-sim-nao button:active{transform:scale(.98)}
+.v28-sim-nao .v28-btn-sim.sel{background:var(--verde);border-color:var(--verde);color:#fff}
+.v28-sim-nao .v28-btn-nao.sel{background:#c62828;border-color:#c62828;color:#fff}
+
+.v28-resumo{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
+.v28-resumo div{background:var(--circulo);border-radius:18px;padding:12px 6px;text-align:center}
+.v28-resumo strong{display:block;font-size:24px;color:var(--verde-escuro);line-height:1.1}
+html.v27-escuro .v28-resumo strong{color:#a9e8c2}
+.v28-resumo span{font-size:12px;color:var(--cinza)}
+.v28-historico-icone{font-size:22px;min-width:34px;text-align:center;flex:none}
