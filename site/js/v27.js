@@ -901,7 +901,8 @@
     ["amigos", "👥", "Desafio dos amigos"], ["ranking", "🏅", "Ranking das regiões"],
     ["torcida", "📸", "Foto da torcida"], ["historico", "🕘", "Meu histórico"],
     ["torneio", "🏆", "Torneio ao vivo"], ["time", "👕", "Uniforme e escalação"],
-    ["regioes", "🗺️", "Regiões e convite"], ["admin", "🛠️", "Área do líder"],
+    ["regioes", "🗺️", "Regiões e convite"], ["projetos", "🛡️", "Projetos da FJU"],
+    ["admin", "🛠️", "Área do líder"],
   ];
   function gradeAtalhos(clara) {
     return `<div class="v27-grade${clara ? " v27-grade-clara" : ""}">`
@@ -1123,16 +1124,156 @@
       + `<div class="v27-hub"><h2>✨ Novidades da v2.8</h2>
            <p>Desafio dos amigos, ranking das regiões, foto da torcida e muito mais:</p>
            ${gradeAtalhos(false)}</div>`
+      + htmlProjetosHome()
       + htmlJovensRegiao() + htmlAmigosHome() + htmlLembreteTreinoHome()
       + htmlRankingRegioesHome()
       + htmlEventosHome() + htmlResultadosHome() + htmlEnquete(true);
     ligarAtalhos(caixa);
+    ligarProjetos(caixa);
     ligarQueroIr(caixa);
     ligarVotos(caixa);
     ligarTreinoRespostas(caixa, () => montarHome(true));
     ligarContagem();
     conferirAvisos().catch(() => {});
     if (!ok) toast("Sem internet agora: mostrando o que já estava guardado.");
+  }
+
+
+  /* ---------------- Conheça os projetos da FJU ----------------
+     Textos pesquisados nas fontes oficiais (universal.org) em
+     2026-12-23. Escudos separados em icons/escudos/<id>.jpg. */
+  const PROJETOS_FJU = [
+    {
+        "id": "esportes",
+        "nome": "Esportes",
+        "lema": "O esporte como caminho de vida",
+        "paraQuem": "Para jovens que gostam de se movimentar, competir e fazer amigos — e também para quem quer sair do sedentarismo e das más companhias.",
+        "oQueFaz": "Treinos e campeonatos de várias modalidades (futebol, futsal, vôlei, basquete, jiu-jítsu, atletismo e outras), gincanas e as Olimpíadas FJU. O projeto usa o esporte para desenvolver disciplina, saúde e talentos, e para afastar os jovens das drogas."
+    },
+    {
+        "id": "cultura",
+        "nome": "Cultura",
+        "lema": "A arte de salvar",
+        "paraQuem": "Para quem tem ou quer descobrir um talento artístico: música, dança, teatro, canto e instrumentos.",
+        "oQueFaz": "Aulas, ensaios e apresentações de dança, teatro, coral, banda e canto. Os jovens desenvolvem o talento e usam a arte para levar uma mensagem de fé e superação, como no Mega Dance."
+    },
+    {
+        "id": "midia",
+        "nome": "Mídia",
+        "lema": "A voz da FJU",
+        "paraQuem": "Para quem gosta de fotografia, vídeo, design, redes sociais e comunicação.",
+        "oQueFaz": "Funciona como uma agência de comunicação feita por voluntários: fotografia, jornalismo, audiovisual, design e marketing. Cobre e divulga reuniões, eventos e ações da FJU, e ainda forma os jovens para o mercado de trabalho."
+    },
+    {
+        "id": "help",
+        "nome": "Help",
+        "lema": "Não te julgo, te ajudo",
+        "paraQuem": "Para jovens que enfrentam tristeza, ansiedade, depressão, bullying, automutilação ou pensamentos de desistir da vida.",
+        "oQueFaz": "Oferece escuta sem julgamento, apoio emocional e aconselhamento, com o Cantinho do Desabafo nos eventos e o Mega Help. Ninguém precisa sofrer sozinho: sempre tem alguém pronto para ouvir e ajudar."
+    },
+    {
+        "id": "assistentes",
+        "nome": "Assistentes",
+        "lema": "Sempre prontas para ajudar",
+        "paraQuem": "Para jovens organizadas e prestativas, que gostam de cuidar das pessoas e dos detalhes.",
+        "oQueFaz": "Apoiam a coordenação e a organização das atividades da FJU, acompanham os participantes nos encontros e oferecem suporte e atenção a quem chega. É um trabalho de responsabilidade, disciplina e cuidado com cada jovem."
+    },
+    {
+        "id": "uniforca",
+        "nome": "Uniforça",
+        "lema": "Unidos somos mais fortes",
+        "paraQuem": "Para quem gosta de servir, organizar e estar na linha de frente ajudando os outros.",
+        "oQueFaz": "Voluntários que organizam e apoiam reuniões, grandes eventos e campeonatos. Também fazem ações sociais — doação de sangue, cestas básicas — e apoiam em emergências e desastres, em parceria com a Defesa Civil e o Corpo de Bombeiros."
+    },
+    {
+        "id": "arcanjos",
+        "nome": "Arcanjos",
+        "lema": "Sem limites para resgatar",
+        "paraQuem": "Para jovens que querem ir atrás de quem se afastou e ajudar essa pessoa a voltar.",
+        "oQueFaz": "Resgatam quem um dia fez parte da FJU ou da igreja e se afastou da fé, com visitas, mensagens e acompanhamento. Também participam de ações sociais em comunidades, ajudando no combate aos vícios."
+    },
+    {
+        "id": "universitarios",
+        "nome": "Universitários",
+        "lema": "Formando jovens visionários",
+        "paraQuem": "Para estudantes e para quem sonha entrar na faculdade ou se preparar para o mercado de trabalho.",
+        "oQueFaz": "Incentiva e auxilia jovens a ingressar na vida acadêmica, com palestras vocacionais, feiras, debates sobre carreira, cursos e apoio nos estudos — unindo fé, conhecimento e visão de futuro."
+    },
+    {
+        "id": "atalaia",
+        "nome": "Atalaia",
+        "lema": "Todos somos atalaias",
+        "paraQuem": "Para jovens comunicativos, que gostam de convidar e apresentar a FJU para quem ainda não conhece.",
+        "oQueFaz": "Evangelizam e aproximam da FJU os jovens que ainda não conhecem o grupo, apresentando os trabalhos para quem acabou de chegar. Também realizam ações para ajudar moradores de rua e a comunidade."
+    }
+];
+  const CORES_PROJETOS = {
+    esportes:{cor:"#009444",escura:"#063d1e",clara:"#e8f6ec",sobre:"#ffffff"},
+    cultura:{cor:"#f59e00",escura:"#1a1200",clara:"#fff3df",sobre:"#1a1200"},
+    midia:{cor:"#24476e",escura:"#0d1f33",clara:"#e8eff7",sobre:"#ffffff"},
+    help:{cor:"#f2c200",escura:"#2b2b2b",clara:"#f7f3df",sobre:"#1a1a1a"},
+    assistentes:{cor:"#ec407a",escura:"#5e0f2c",clara:"#fdeef4",sobre:"#ffffff"},
+    uniforca:{cor:"#f59e00",escura:"#1a1200",clara:"#fff3df",sobre:"#1a1200"},
+    arcanjos:{cor:"#1e88c7",escura:"#0b3550",clara:"#e9f4fb",sobre:"#ffffff"},
+    universitarios:{cor:"#e30613",escura:"#1a1a1a",clara:"#fdecec",sobre:"#ffffff"},
+    atalaia:{cor:"#c62828",escura:"#14213d",clara:"#f3ecec",sobre:"#ffffff"}
+  };
+  function htmlProjetosHome() {
+    return `<div class="cartao v29-projetos-home"><h2>🛡️ Conheça os projetos da FJU</h2>
+      <p class="sub">Esportes, Cultura, Mídia, Help e muito mais: descubra um
+      pouquinho de cada projeto e encontre o seu.</p>
+      <div class="v29-escudos-faixa">${PROJETOS_FJU.map(p =>
+        `<button type="button" class="v29-escudo-mini" data-projeto="${p.id}"
+          aria-label="Conhecer o projeto ${esc(p.nome)}">
+          <img src="icons/escudos/${p.id}.jpg" alt="Escudo ${esc(p.nome)}">
+          <strong>${esc(p.nome)}</strong></button>`).join("")}</div>
+      <button type="button" class="btn" data-v27-ir="projetos">Conhecer os projetos</button></div>`;
+  }
+  function ligarProjetos(raiz) {
+    (raiz || tela).querySelectorAll("[data-projeto]").forEach(b => {
+      b.onclick = () => telaProjeto(b.dataset.projeto);
+    });
+  }
+  function telaProjetos() {
+    abrirTela("projetos", cabecalho("🛡️ Projetos da FJU",
+      "Conheça um pouquinho de cada um")
+      + `<div class="cartao"><h2>Cada projeto, um propósito</h2>
+         <p class="sub">A Força Jovem Universal tem projetos para todos os
+         estilos. Toque em um escudo para conhecer o que ele faz, para quem
+         é e quais são as atividades.</p></div>`
+      + `<div class="v29-grade-projetos">${PROJETOS_FJU.map(p =>
+        `<button type="button" class="v29-cartao-projeto" data-projeto="${p.id}"
+          aria-label="Conhecer o projeto ${esc(p.nome)}">
+          <img src="icons/escudos/${p.id}.jpg" alt="Escudo ${esc(p.nome)}">
+          <strong>${esc(p.nome)}</strong><span>${esc(p.lema)}</span></button>`).join("")}</div>`
+      + `<div class="cartao"><p class="sub">Quer participar de algum? Fale com
+         o líder da sua região no próximo encontro da FJU.</p></div>`);
+    ligarProjetos(tela);
+  }
+  function telaProjeto(id) {
+    const p = PROJETOS_FJU.find(x => x.id === id) || PROJETOS_FJU[0];
+    const c = CORES_PROJETOS[p.id] || CORES_PROJETOS.esportes;
+    abrirTela("projeto",
+      `<div class="v29-cantinho" style="--pc:${c.cor};--pd:${c.escura};--pl:${c.clara};--ps:${c.sobre}">
+         <div class="v29-faixa-projeto">
+           <img class="v29-logo-topo" src="icons/logo.png?v=2" alt="Esportes FJU">
+           <div class="cresce"><h2>${esc(p.nome)}</h2><p>${esc(p.lema)}</p></div>
+           <button type="button" class="v29-voltar" data-v27-ir="projetos" aria-label="Voltar">←</button>
+         </div>
+         <div class="v29-risco"></div>
+         <div class="cartao v29-projeto-detalhe">
+           <img src="icons/escudos/${p.id}.jpg" alt="Escudo ${esc(p.nome)}">
+           <h2>${esc(p.nome)}</h2><p class="v29-lema">${esc(p.lema)}</p></div>
+         <div class="v29-texto-wrap"><div class="v29-barra"></div>
+           <div class="cartao v29-texto-cartao">
+             <span class="v29-selo">Para quem é</span>
+             <p class="sub">${esc(p.paraQuem)}</p>
+             <span class="v29-selo">O que faz</span>
+             <p class="sub">${esc(p.oQueFaz)}</p>
+             <button type="button" class="btn v29-btn-projeto" data-v27-ir="projetos">← Ver todos os projetos</button>
+           </div></div>
+       </div>`);
+    ligarAtalhos(tela);
   }
 
   /* ---------------- hub (tela Novidades) ---------------- */
@@ -1158,7 +1299,8 @@
     limparTimers();
     const telao = document.querySelector("#v27-telao");
     if (telao) { telao.remove(); return; }
-    if (V.telaV27 && V.telaV27 !== "hub" && V.telaV27 !== "visitante") telaHub();
+    if (V.telaV27 === "projeto") telaProjetos();
+    else if (V.telaV27 && V.telaV27 !== "hub" && V.telaV27 !== "visitante") telaHub();
     else if (typeof telaInicio === "function" && uid()) telaInicio();
     else if (typeof telaEntrada === "function") telaEntrada();
   }
@@ -1170,7 +1312,7 @@
       amigos: telaAmigos, ranking: telaRankingRegioes,
       torcida: telaFotoTorcida, historico: telaHistorico,
       torneio: telaTorneioVivo, time: telaTime, regioes: telaRegioes,
-      admin: telaAdminV27, visitante: telaVisitante,
+      admin: telaAdminV27, visitante: telaVisitante, projetos: telaProjetos,
     };
     (telas[nome] || telaHub)();
   }
