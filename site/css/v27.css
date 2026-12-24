@@ -41,7 +41,8 @@ html.v27-escuro .v27-banner-controles button{color:#7fd6a4}
   border-radius:18px;padding:12px 6px;color:#fff;text-align:center;
   display:flex;flex-direction:column;align-items:center;gap:4px;backdrop-filter:blur(4px)}
 .v27-atalho:active{transform:scale(.97)}
-.v27-atalho .icone{font-size:26px;line-height:1}
+.v27-atalho .icone{font-size:26px;line-height:1;display:flex}
+.v27-atalho .icone svg{width:34px;height:34px}
 .v27-atalho strong{font-size:13px;line-height:1.15}
 .v27-grade-clara .v27-atalho{background:var(--cartao);color:var(--texto);
   border:none;box-shadow:var(--sombra)}
@@ -245,3 +246,19 @@ html.v27-escuro .v28-resumo strong{color:#a9e8c2}
 .v29-projeto-detalhe img{width:min(240px,80vw);aspect-ratio:1;object-fit:cover;border-radius:24px;background:#000;display:block;margin:0 auto}
 .v29-projeto-detalhe h2{font-size:26px;margin:12px 0 2px}
 .v29-lema{color:var(--ps,#009444);font-weight:800;margin:0}
+
+/* modo escuro geral (v2.11): resto das superfícies claras do site */
+html.v27-escuro .baixar-app,html.v27-escuro .aviso-notif,
+html.v27-escuro .filtro-genero button,html.v27-escuro .torneio-aba,
+html.v27-escuro .torneio-chip,html.v27-escuro .torneio-modo button,
+html.v27-escuro .torneio-jogo,html.v27-escuro .carrossel figure{
+  background:var(--cartao);color:var(--texto)}
+html.v27-escuro .baixar-textos strong,html.v27-escuro .aviso-notif strong,
+html.v27-escuro .codigo-time,html.v27-escuro #pop-recado strong,
+html.v27-escuro .torneio-rodada,html.v27-escuro .lista-cidades .capital,
+html.v27-escuro .secao-titulo{color:#7fd6a4}
+html.v27-escuro .btn.claro,html.v27-escuro .btn-genero,
+html.v27-escuro .vagas-toggle-acao,html.v27-escuro .torneio-selo,
+html.v27-escuro .avatar,html.v27-escuro .perfil{color:#a9e8c2}
+html.v27-escuro .btn:disabled{background:#234631;color:#7fa58c}
+html.v27-escuro .baixar-app.iphone .btn-baixar{background:#1d3a28;color:#a9e8c2}
