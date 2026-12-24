@@ -8,7 +8,7 @@ const $ = (s, el) => (el || document).querySelector(s);
 const tela = $("#tela");
 const MAX_CARROSSEL = 15;
 const MAX_BANNERS = 10;
-const VERSAO_SITE = "site-2.7";
+const VERSAO_SITE = "site-2.10";
 const VERSAO_APP_ATUAL = "2.6"; // versão do app anunciada no botão de baixar
 const NOME_CAPITAL = "João Pessoa — Capital";
 const ID_CAPITAL = "central-catedral";
@@ -265,7 +265,7 @@ function demoSeed() {
   };
   demoDB[`regioes/${ID_CAPITAL}/timesPublicos/ABC234`] = {
     modalidade: "Futsal", genero: "masculino", nomeTime: "Guerreiros da Fé", capitaoNome: "Pedro Silva",
-    membros: 2, vagas: 12, atualizadoEm: agora,
+    membros: 2, vagas: 12, criadoPorUid: "demo-dono", atualizadoEm: agora,
   };
   demoDB[`regioes/${ID_CAPITAL}/times/DEF345`] = {
     modalidade: "Futsal", genero: "feminino", nomeTime: "Estrelas da Fé", regiaoNome: NOME_CAPITAL,
@@ -275,7 +275,7 @@ function demoSeed() {
   };
   demoDB[`regioes/${ID_CAPITAL}/timesPublicos/DEF345`] = {
     modalidade: "Futsal", genero: "feminino", nomeTime: "Estrelas da Fé", capitaoNome: "Maria Clara",
-    membros: 2, vagas: 12, atualizadoEm: agora,
+    membros: 2, vagas: 12, criadoPorUid: "demo-dono", atualizadoEm: agora,
   };
   demoDB[`regioes/${ID_CAPITAL}/times/demo-natacao-1`] = {
     modalidade: "Natação", genero: "feminino", individual: true,
@@ -363,6 +363,7 @@ function abrirTelaSite(tela) {
     escolhaGenero: () => telaEscolhaGenero(S.modalidadeAtual || ""),
     inscCapitao: () => telaCapitao(S.modalidadeAtual || "", S.generoAtual || "masculino"),
     inscIndividual: () => telaIndividual(S.modalidadeAtual || "", S.generoAtual || "masculino"),
+    gerenciarTime: () => telaInicio(),
     convite: () => S.conviteAtual
       ? telaConvite(...S.conviteAtual) : telaInicio(),
     inscJogador: () => S.codigoJogadorAtual
@@ -677,12 +678,11 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo 🎉</h2>
-    <p class="sub">Novidades da versão 2.7:</p>
+    <p class="sub">Novidades da versão 2.10:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li><strong>Cartão Novidades na tela inicial</strong>: calendário de eventos com “Quero ir”, resultados da semana, enquete, versículo, foto do dia e contagem regressiva pro torneio.</li>
-      <li><strong>Quiz bíblico, quem sou eu, desafio e missão da semana</strong> valendo pontos, nível Bronze/Prata/Ouro, medalhas e <strong>álbum de figurinhas</strong> holográficas.</li>
-      <li><strong>Torneio ao vivo</strong> para todas as regiões acompanharem, com chaveamento como imagem, sorteio ao vivo e modo telão.</li>
-      <li>Mural de recados, galeria, histórico de campeões, presença na igreja, modo visitante, modo escuro, convite com QR Code e tocar no banner abre a imagem completa.</li>
+      <li><strong>Excluir time inteiro</strong> quando ele foi criado duplicado ou desistiu de participar.</li>
+      <li><strong>Remover jogador do time</strong> quando a pessoa não vai poder participar e outra vai no lugar.</li>
+      <li>Quem pode: o <strong>líder, os ADMs e o capitão</strong> do time — sempre com confirmação antes de apagar.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -1174,15 +1174,19 @@ async function carregarTimesDoGenero(modalidade, genero) {
         ${doGenero.length ? doGenero.map(t => {
           const vagas = t.vagas || vagasDe(modalidade);
           const lotado = (t.membros || 1) >= vagas;
+          const meu = S.user && t.criadoPorUid === S.user.uid;
           return `<div class="linha-item">
             <div class="cresce"><strong>${esc(t.nomeTime)}</strong>
-              <div class="mini">Capitão: ${esc(t.capitaoNome || "")} • ${t.membros || 1} de ${vagas} vagas</div></div>
-            <button class="btn pequeno ${lotado ? "claro" : ""}" data-entrar-time="${esc(t._id)}" ${lotado ? "disabled" : ""}>${lotado ? "Lotado" : "Entrar"}</button>
+              <div class="mini">Capitão: ${esc(t.capitaoNome || "")} • ${t.membros || 1} de ${vagas} vagas${meu ? " • você é o capitão" : ""}</div></div>
+            ${meu ? `<button class="btn pequeno" data-gerenciar-time="${esc(t._id)}">Gerenciar meu time</button>`
+              : `<button class="btn pequeno ${lotado ? "claro" : ""}" data-entrar-time="${esc(t._id)}" ${lotado ? "disabled" : ""}>${lotado ? "Lotado" : "Entrar"}</button>`}
           </div>`;
         }).join("") : `<p class="sub">Nenhum time ${rotuloGenero(genero).toLowerCase()} de ${esc(modalidade)} ainda nesta região. Crie o primeiro acima!</p>`}
       </div>`;
     caixa.querySelectorAll("[data-entrar-time]").forEach(b =>
       b.onclick = () => telaJogador(b.dataset.entrarTime));
+    caixa.querySelectorAll("[data-gerenciar-time]").forEach(b =>
+      b.onclick = () => telaGerenciarTime(b.dataset.gerenciarTime));
   } catch (e) { caixa.innerHTML = ""; }
 }
 /* Modalidade individual: inscrição direta (nome, idade, WhatsApp), sem
@@ -1302,7 +1306,7 @@ function telaCapitao(modalidade, genero) {
             capitao: { nome, idade, igreja: "", whats: whatsappFormatado(whats) },
             jogadores: [], vagas, criadoPorUid: S.user.uid, criadoEm: agora, atualizadoEm: agora } },
         { tipo: "set", path: `regioes/${regiaoId}/timesPublicos/${codigo}`, dados: {
-            modalidade, genero, nomeTime, capitaoNome: nome, membros: 1, vagas, atualizadoEm: agora } },
+            modalidade, genero, nomeTime, capitaoNome: nome, membros: 1, vagas, criadoPorUid: S.user.uid, atualizadoEm: agora } },
       ]);
       telaConvite(codigo, nomeTime, modalidade, regiaoId, seletor.valor, genero);
       mostrarAvisoMenor(idade, seletor.valor);
@@ -1331,6 +1335,8 @@ function telaConvite(codigo, nomeTime, modalidade, regiaoId, regiaoNome, genero)
       <input class="campo" id="conv-link" readonly value="${esc(link)}">
       <button class="btn" id="conv-compartilhar">Compartilhar convite</button>
       <button class="btn claro" id="conv-copiar">Copiar link</button>
+      <button class="btn branco" id="conv-gerenciar">Gerenciar meu time</button>
+      <p class="sub">Errou ou o time desistiu? Em Gerenciar meu time dá para remover um jogador ou excluir o time inteiro.</p>
       <button class="btn branco" id="conv-inicio">Voltar ao início</button>
     </div>`;
   $("#conv-compartilhar").onclick = async () => {
@@ -1339,6 +1345,7 @@ function telaConvite(codigo, nomeTime, modalidade, regiaoId, regiaoNome, genero)
     else { await navigator.clipboard.writeText(texto + "\n" + link); toast("Convite copiado!"); }
   };
   $("#conv-copiar").onclick = async () => { await navigator.clipboard.writeText(link); toast("Link copiado!"); };
+  $("#conv-gerenciar").onclick = () => telaGerenciarTime(codigo);
   $("#conv-inicio").onclick = telaInicio;
 }
 async function telaJogador(codigo) {
@@ -1406,6 +1413,103 @@ async function telaJogador(codigo) {
       falhar("Não consegui confirmar na central. O time pode ter lotado; confira e tente de novo.");
     }
   };
+  window.scrollTo(0, 0);
+}
+
+/* ---------------- excluir time / remover jogador (v2.10) ---------------- */
+/* Quem pode: líder/ADM/dono (administração) ou o capitão que criou o
+   time. Sempre confirma antes; apaga inscrição completa + resumo
+   público em lote atômico. Inscrição individual apaga só o documento. */
+function excluirTimeSite(time, depois) {
+  const individual = ehInscricaoIndividual(time);
+  const nome = individual ? (time.capitao && time.capitao.nome) : time.nomeTime;
+  confirmar(individual ? "Remover esta inscrição?" : "Excluir o time " + nome + "?",
+    individual
+      ? "A inscrição de " + nome + " em " + time.modalidade
+        + " será apagada para todo mundo. Não tem como desfazer."
+      : "O time inteiro será apagado, com o capitão e todos os jogadores, "
+        + "para todo mundo. Use quando o time foi criado duplicado ou "
+        + "desistiu. Não tem como desfazer.",
+    async () => {
+      try {
+        const ops = [{ tipo: "delete",
+          path: `regioes/${S.perfil.regiaoId}/times/${time._id}` }];
+        if (!individual) ops.push({ tipo: "delete",
+          path: `regioes/${S.perfil.regiaoId}/timesPublicos/${time._id}` });
+        await dbBatch(ops);
+        toast(individual ? "Inscrição removida." : "Time " + nome + " excluído.");
+        if (depois) depois();
+      } catch (e) {
+        registrarErro("excluirTime", "excluir time: " + (e.code || "") + " " + (e.message || e));
+        toast("Não consegui excluir na central. Confira a internet e tente de novo.");
+      }
+    });
+}
+function removerJogadorSite(time, indice, depois) {
+  const jogador = (time.jogadores || [])[indice];
+  if (!jogador) { toast("Jogador não encontrado. Atualize a lista e tente de novo."); return; }
+  confirmar("Remover " + jogador.nome + " do time?",
+    jogador.nome + " sai do time " + time.nomeTime
+      + " e a vaga abre para outra pessoa entrar. Não tem como desfazer.",
+    async () => {
+      try {
+        const agora = Date.now();
+        await dbBatch([
+          { tipo: "update", path: `regioes/${S.perfil.regiaoId}/times/${time._id}`,
+            dados: { jogadores: time.jogadores.filter((_, i) => i !== indice),
+                     atualizadoEm: agora } },
+          { tipo: "increment", path: `regioes/${S.perfil.regiaoId}/timesPublicos/${time._id}`,
+            campo: "membros", valor: -1, dados: { atualizadoEm: agora } },
+        ]);
+        toast(jogador.nome + " removido do time.");
+        if (depois) depois();
+      } catch (e) {
+        registrarErro("removerJogador", "remover jogador: " + (e.code || "") + " " + (e.message || e));
+        toast("Não consegui remover na central. Confira a internet e tente de novo.");
+      }
+    });
+}
+/* Tela do capitão: jogadores do próprio time, remover e excluir. */
+async function telaGerenciarTime(codigo) {
+  S.telaAtual = "gerenciarTime"; mostrarTopo(true);
+  tela.innerHTML = `<div class="carregando">Buscando o seu time…</div>`;
+  let time = null;
+  try { time = await dbGet(`regioes/${S.perfil.regiaoId}/times/${codigo}`); }
+  catch (e) { registrarErro("gerenciarTime", "buscar time: " + (e.message || e)); }
+  if (S.telaAtual !== "gerenciarTime") return;
+  if (!time) {
+    tela.innerHTML = `${faixa("Time não encontrado", "Confira o código e a cidade")}
+      <div class="cartao"><p class="sub">Não achei esse time na sua região. Ele pode já ter sido excluído.</p>
+      <button class="btn" onclick="telaInicio()">Voltar ao início</button></div>`;
+    return;
+  }
+  time._id = codigo;
+  const jogadores = time.jogadores || [];
+  tela.innerHTML = `
+    ${faixa("Gerenciar meu time", time.nomeTime + " • " + time.modalidade
+      + " — " + rotuloGenero(generoDe(time)))}
+    <div class="cartao">
+      <h2>${esc(time.nomeTime)}</h2>
+      <p class="sub">Capitão: ${esc(time.capitao && time.capitao.nome)} • código ${esc(codigo)}
+        • ${1 + jogadores.length} de ${time.vagas || vagasDe(time.modalidade)} vagas</p>
+      ${jogadores.length ? `<p class="sub"><strong>Jogadores que já entraram</strong></p>`
+        + jogadores.map((j, i) => `
+        <div class="linha-item">
+          <div class="cresce"><strong>${i + 2}. ${esc(j.nome)}</strong>
+            <div class="mini">${esc(window.PdfInscricoes.textoIdade(j))}</div></div>
+          <button class="btn pequeno perigo" data-remover-jogador="${i}">Remover</button>
+        </div>`).join("")
+        : `<p class="sub">Nenhum jogador entrou ainda. Compartilhe o código ${esc(codigo)} com a galera.</p>`}
+      <button class="btn perigo" id="ger-excluir">Excluir este time</button>
+      <p class="sub">Excluir apaga o time e todas as inscrições dele, para todo mundo.
+        Use quando o time foi criado duplicado ou desistiu de participar.</p>
+      <button class="btn branco" id="ger-voltar">Voltar</button>
+    </div>`;
+  tela.querySelectorAll("[data-remover-jogador]").forEach(b =>
+    b.onclick = () => removerJogadorSite(time, Number(b.dataset.removerJogador),
+      () => telaGerenciarTime(codigo)));
+  $("#ger-excluir").onclick = () => excluirTimeSite(time, telaInicio);
+  $("#ger-voltar").onclick = () => voltarSite() || telaInicio();
   window.scrollTo(0, 0);
 }
 
@@ -2256,7 +2360,7 @@ async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
     const comInscricao = window.MODALIDADES.find(m => times.some(t => t.modalidade === m.nome));
     selecionada = comInscricao ? comInscricao.nome : window.MODALIDADES[0].nome;
   }
-  const pessoa = (p, capitao) => `
+  const pessoa = (p, capitao, remover) => `
     <div class="linha-item pessoa-item">
       <div class="cresce pessoa-dados">
         <strong>${esc(p.nome)}</strong>
@@ -2268,6 +2372,7 @@ async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
       <a class="btn pequeno claro" style="text-decoration:none" target="_blank" rel="noopener"
          href="https://wa.me/${whatsappDigitos(p.whats)}">WhatsApp</a>
       <button class="btn pequeno" data-contato="${esc(p.nome)}|${esc(p.whats)}">+ Contatos</button>
+      ${remover ? `<button class="btn pequeno perigo" ${remover}>Remover</button>` : ""}
     </div>`;
   const pessoasDe = docs => docs.reduce((a, t) =>
     a + (ehInscricaoIndividual(t) ? 1 : 1 + (t.jogadores || []).length), 0);
@@ -2303,7 +2408,8 @@ async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
       <div class="cartao">
         <h2>Inscritos individuais</h2>
         <p class="sub">${esc(selecionada)} ${rotuloGenero(genero).toLowerCase()} • ${individuais.length} ${individuais.length === 1 ? "inscrito" : "inscritos"}, sem capitão nem time.</p>
-        ${individuais.map(t => pessoa(t.capitao || {}, false)).join("")}
+        ${individuais.map(t => pessoa(t.capitao || {}, false,
+          `data-excluir-inscricao="${esc(t._id)}"`)).join("")}
       </div>` : ""}
     ${timesDoGenero.map(t => {
       const membros = 1 + (t.jogadores || []).length;
@@ -2313,7 +2419,9 @@ async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
           • código ${esc(t._id)}</p>
         ${pessoa(t.capitao, true)}
         ${(t.jogadores || []).length ? `<p class="sub" style="margin-top:10px"><strong>Jogadores</strong></p>` +
-          t.jogadores.map(j => pessoa(j, false)).join("") : ""}
+          t.jogadores.map((j, i) => pessoa(j, false,
+            `data-remover-jogador-adm="${esc(t._id)}|${i}"`)).join("") : ""}
+        <button class="btn perigo" data-excluir-time="${esc(t._id)}">Excluir este time</button>
       </div>`;
     }).join("")}
     ${!doGenero.length ? `<div class="cartao"><p class="sub">Nenhuma inscrição de ${esc(selecionada)} ${rotuloGenero(genero).toLowerCase()} ainda nesta região.</p></div>` : ""}
@@ -2323,6 +2431,20 @@ async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
   tela.querySelectorAll("[data-contato]").forEach(b => b.onclick = () => {
     const [nome, whats] = b.dataset.contato.split("|");
     salvarContato(nome, whats);
+  });
+  const recarregarAdm = () => telaInscricoesAdm(selecionada, genero);
+  tela.querySelectorAll("[data-excluir-time]").forEach(b => b.onclick = () => {
+    const t = times.find(x => x._id === b.dataset.excluirTime);
+    if (t) excluirTimeSite(t, recarregarAdm);
+  });
+  tela.querySelectorAll("[data-excluir-inscricao]").forEach(b => b.onclick = () => {
+    const t = times.find(x => x._id === b.dataset.excluirInscricao);
+    if (t) excluirTimeSite(t, recarregarAdm);
+  });
+  tela.querySelectorAll("[data-remover-jogador-adm]").forEach(b => b.onclick = () => {
+    const [codigo, indice] = b.dataset.removerJogadorAdm.split("|");
+    const t = times.find(x => x._id === codigo);
+    if (t) removerJogadorSite(t, Number(indice), recarregarAdm);
   });
   $("#insc-pdf").onclick = ev => baixarPdfInscricoes(ev.target);
   $("#insc-voltar").onclick = telaAdmin;
