@@ -38,6 +38,15 @@ img{max-width:100%}
 .topo-icone{width:28px;height:28px;fill:#fff;display:block}
 .topo-btn small{font-size:10px;font-weight:700;letter-spacing:.08em}
 #sino-ponto{position:absolute;top:2px;right:4px;width:11px;height:11px;border-radius:50%;background:#e74c3c;border:2px solid var(--verde-escuro)}
+/* selo de pendências do líder/ADM no botão ADM do topo */
+.adm-pendencias-selo{position:absolute;top:-2px;right:-4px;min-width:20px;height:20px;padding:0 5px;border-radius:99px;background:#e74c3c;color:#fff;border:2px solid var(--verde-escuro);font-size:11px;font-weight:800;line-height:16px;text-align:center}
+/* cartão de pendências (Administração) */
+.pend-selo{display:inline-block;min-width:24px;padding:1px 8px;border-radius:99px;background:#e74c3c;color:#fff;font-size:13px;font-weight:800;text-align:center;vertical-align:2px}
+.pend-selo.zero{background:var(--verde-medio)}
+.pend-grupo{margin-top:14px}
+.pend-grupo h3{font-size:16px;display:flex;align-items:center;gap:6px}
+.pend-grupo .linha-item{padding:8px 0}
+.pend-grupo .mini{color:var(--cinza);font-size:13px}
 .perfil{width:42px;height:42px;border-radius:50%;background:var(--circulo);color:var(--verde-escuro);font-weight:800;font-size:18px;display:flex;align-items:center;justify-content:center;overflow:hidden;flex:none}
 .perfil img{width:100%;height:100%;object-fit:cover}
 #tela{flex:1;padding:14px calc(14px + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left))}
@@ -260,3 +269,15 @@ img{max-width:100%}
 .torneio-campeao strong{display:block;font-size:26px;letter-spacing:.02em;overflow-wrap:anywhere}
 .torneio-campeao span{opacity:.9}
 .aviso-torneo{background:#fdf6e0;border:1px solid #f0dfae;color:#6b5200;border-radius:18px;padding:14px 16px;margin-bottom:14px;font-size:15px}
+
+/* ---------- ícones próprios Material Symbols (sem emoji) ---------- */
+.icone-svg{width:1.15em;height:1.15em;display:inline-block;vertical-align:-.24em;flex:none}
+.cartao h2 .icone-svg,#modal h2 .icone-svg{color:var(--verde)}
+.faixa h2 .icone-svg{color:#fff}
+.seta-voltar .icone-svg{width:30px;height:30px;vertical-align:middle}
+.campo-olho .olho{color:var(--verde-escuro);display:flex;align-items:center;justify-content:center}
+.campo-olho .olho .icone-svg{width:25px;height:25px}
+.vagas-toggle-acao .icone-svg{width:1.2em;height:1.2em}
+.torneio-check .icone-svg{width:20px;height:20px}
+.torneio-campeao .trofeu{color:#ffd54d;line-height:1}
+.torneio-campeao .trofeu .icone-svg{width:64px;height:64px}

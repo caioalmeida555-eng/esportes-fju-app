@@ -262,3 +262,32 @@ html.v27-escuro .vagas-toggle-acao,html.v27-escuro .torneio-selo,
 html.v27-escuro .avatar,html.v27-escuro .perfil{color:#a9e8c2}
 html.v27-escuro .btn:disabled{background:#234631;color:#7fa58c}
 html.v27-escuro .baixar-app.iphone .btn-baixar{background:#1d3a28;color:#a9e8c2}
+
+/* ---------- ícones próprios Material Symbols (sem emoji) ---------- */
+.v27-estrelas button .icone-svg{width:38px;height:38px;display:block}
+.v27-figurinha .escudo .icone-svg{width:44px;height:44px;display:block}
+.v27-regiao .pin{color:var(--verde)}
+.v27-regiao .pin .icone-svg{width:34px;height:34px}
+.v27-camisa .icone-svg{width:40px;height:40px}
+.v28-historico-icone{color:var(--verde)}
+.v28-historico-icone .icone-svg{width:25px;height:25px;vertical-align:middle}
+.v27-toggle-escuro .icone-svg{width:28px;height:28px}
+.v27-sorteio-nome .icone-svg{width:54px;height:54px}
+.v27-campeaobox>div .icone-svg{width:50px;height:50px;color:#c9930a}
+.v27-versiculo>div .icone-svg{width:30px;height:30px}
+.v29-voltar .icone-svg{width:30px;height:30px;vertical-align:middle}
+#v27-telao h1 .icone-svg{width:.9em;height:.9em;color:#ffd54d}
+.v28-offline-banner .icone-svg{width:1.2em;height:1.2em}
+
+/* ---------- enquete estilo WhatsApp (criação, líder/ADM) ---------- */
+.enquete-opcao-linha{display:flex;align-items:center;gap:8px;margin-top:8px}
+.enquete-opcao-linha .campo{flex:1;min-width:0}
+.enquete-opcao-remover{flex:none;width:44px;height:44px;border-radius:50%;
+  background:var(--circulo);color:var(--vermelho);display:flex;
+  align-items:center;justify-content:center}
+.enquete-opcao-remover .icone-svg{width:22px;height:22px}
+.enquete-adicionar{display:flex;align-items:center;gap:8px;width:100%;
+  text-align:left;background:none;color:var(--verde);font-weight:800;
+  font-size:16px;padding:14px 4px 4px}
+.enquete-adicionar .icone-svg{width:24px;height:24px}
+html.v27-escuro .enquete-adicionar{color:#7fd6a4}
