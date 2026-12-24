@@ -307,7 +307,7 @@
       regiaoId: regiaoId(), regiaoNome: regiaoNome(),
       estado: V.estado || antes.estado || null,
       meu: V.meu || antes.meu || null,
-      usuarios: V.usuarios || antes.usuarios || null,
+      usuarios: null,   /* documento u_* dos outros nunca fica guardado no aparelho */
       rankingRegioes: V.rankingRegioes || antes.rankingRegioes || null,
       ts: Date.now(),
     });
@@ -469,7 +469,7 @@
             m.texto === V.meu.muralPendente.texto && norm(m.nome) === norm(meuNome()))) {
           V.meu.muralPendente = null;
           salvarMeu().catch(() => {});
-          toast("Seu recado foi aprovado e já está no mural! 💬");
+          toast("Seu recado foi aprovado e já está no mural!");
         }
         V.estadoBase = JSON.parse(JSON.stringify(V.estado));
         guardarCacheLocal();
@@ -548,6 +548,14 @@
   /* documentos de todas as pessoas da região (votos, pontos, aprovações).
      Cache de 2 min para não pesar na central gratuita. */
   async function carregarUsuarios(forcar) {
+    /* documento u_* de outra pessoa é só do líder/ADM (regra da central
+       também fecha a leitura): usuário comum não lista ninguém e usa
+       os totais prontos de v27/agregados. DEMO é dado de exemplo. */
+    if (!ehAdmin() && !DEMO) {
+      V.usuarios = (V.meu && uid()) ? [{ uid: uid(), dados: V.meu }] : [];
+      V.usuariosRegiao = regiaoId();
+      return V.usuarios;
+    }
     if (!forcar && V.usuarios && V.usuariosRegiao === regiaoId()
         && Date.now() - V.usuariosEm < 120000) return V.usuarios;
     try {
@@ -563,10 +571,10 @@
       /* líder/ADM que já listou todo mundo semeia/corrige os agregados */
       if (ehAdmin()) publicarAgregados().catch(() => {});
     } catch (e) {
-      /* offline: documentos u_* guardados na última visita (v2.8) */
-      const cache = lerCacheLocal();
-      V.usuarios = V.usuarios
-        || (cache && Array.isArray(cache.usuarios) ? cache.usuarios : []);
+      /* offline/sem permissão: não usa documento de outra pessoa
+         guardado no aparelho (não guardamos mais); fica o que já
+         estava em memória nesta visita de líder/ADM */
+      V.usuarios = V.usuarios || [];
     }
     return V.usuarios;
   }
@@ -685,11 +693,38 @@
          <button class="btn pequeno perigo" data-v27="${acaoExcluir}" data-id="${esc(id)}">Excluir</button>
        </div>` : "";
   const botaoNovoAdmin = (acao, rotulo) => ehAdmin()
-    ? `<button class="btn" data-v27="${acao}">＋ ${esc(rotulo)}</button>` : "";
+    ? `<button class="btn" data-v27="${acao}">${icone("add")} ${esc(rotulo)}</button>` : "";
+  /* Ações só de líder/ADM/dono nas Novidades: os botões nem aparecem
+     para usuário comum (ehAdmin() nas telas) e, se um botão for
+     injetado na tela, a ação não roda. A trava de verdade é a central
+     (firestore.rules: v27/estado e v27/agregados só podeAdministrar
+     escreve) + salvarEstado(), que também confere ehAdmin(). */
+  const ACOES_ADMIN = new Set([
+    "evento-novo", "evento-editar", "evento-excluir",
+    "treino-novo", "treino-editar", "treino-excluir",
+    "amistoso-novo", "amistoso-editar", "amistoso-excluir",
+    "espera-adicionar", "espera-remover",
+    "resultado-novo", "resultado-editar", "resultado-excluir",
+    "sumula-nova", "sumula-editar", "sumula-excluir",
+    "enquete-editar", "enquete-excluir", "melhor-editar", "melhor-excluir",
+    "campeao-atual", "campeao-novo", "campeao-excluir",
+    "foto-dia", "foto-dia-remover", "mural-excluir", "mural-aprovar",
+    "mural-recusar", "galeria-adicionar", "galeria-excluir",
+    "quiz-editar", "quiz-excluir", "quem-editar", "quem-excluir",
+    "desafio-editar", "desafio-excluir", "missao-editar", "missao-excluir",
+    "time-editar", "time-outra", "lider-whats",
+    "versiculo", "torneio-data", "torneio-data-remover",
+    "medalha-nova", "medalha-excluir", "limpeza-velhos",
+    "exportar-csv", "exportar-vcard",
+  ]);
   /* liga botões data-v27="acao" da tela atual */
   function ligarAcoes(acoes) {
     tela.querySelectorAll("[data-v27]").forEach(b => {
       b.onclick = ev => {
+        if (ACOES_ADMIN.has(b.dataset.v27) && !ehAdmin()) {
+          toast("Só líder/ADM pode alterar isso.");
+          return;
+        }
         const fn = acoes[b.dataset.v27];
         if (fn) fn(b.dataset.id || "", b, ev);
       };
@@ -697,8 +732,8 @@
   }
   function cabecalho(titulo, sub, selo) {
     return `<div class="faixa"><button type="button" class="seta-voltar"
-      aria-label="Voltar" title="Voltar" onclick="V27.voltar()">←</button>
-      <div class="cresce"><h2>${esc(titulo)}</h2><p>${esc(sub)}</p></div>
+      aria-label="Voltar" title="Voltar" onclick="V27.voltar()">${icone("arrow_back")}</button>
+      <div class="cresce"><h2>${tituloHtml(titulo)}</h2><p>${esc(sub)}</p></div>
       ${selo ? `<span class="selo">${esc(selo)}</span>` : ""}</div>`;
   }
   function abrirTela(nome, html) {
@@ -892,7 +927,7 @@
     const escuro = raridade === "dourada";
     const corTexto = escuro ? "#4a3800" : "#ffffff";
     textoCentrado(ctx, "ESPORTES FJU", 300, 86, "900 40px system-ui,sans-serif", corTexto, 520);
-    textoCentrado(ctx, "🛡️", 300, 330, "230px system-ui,sans-serif", corTexto);
+    desenharIconeCanvas(ctx, "shield", 300, 330, 230, corTexto);
     textoCentrado(ctx, tituloFigurinha(codigo), 300, 560, "900 54px system-ui,sans-serif", corTexto, 520);
     textoCentrado(ctx, regiaoNome(), 300, 630, "600 34px system-ui,sans-serif", corTexto, 520);
     textoCentrado(ctx, raridade.toUpperCase(), 300, 712, "900 40px system-ui,sans-serif", corTexto);
@@ -906,7 +941,7 @@
     ctx.fillStyle = "#fffdf4"; ctx.fillRect(0, 0, 1200, 850);
     ctx.strokeStyle = "#c9930a"; ctx.lineWidth = 14; ctx.strokeRect(30, 30, 1140, 790);
     ctx.strokeStyle = "#0b6b34"; ctx.lineWidth = 4; ctx.strokeRect(58, 58, 1084, 734);
-    textoCentrado(ctx, "🏆", 600, 170, "120px system-ui,sans-serif", "#c9930a");
+    desenharIconeCanvas(ctx, "emoji_events", 600, 170, 140, "#c9930a");
     textoCentrado(ctx, "CERTIFICADO DE CAMPEÃO", 600, 300, "900 62px Georgia,serif", "#07502a", 1050);
     textoCentrado(ctx, "Esportes FJU — " + regiaoNome(), 600, 362, "600 34px system-ui,sans-serif", "#5b6b60", 1050);
     textoCentrado(ctx, nome, 600, 480, "900 76px Georgia,serif", "#123524", 1050);
@@ -929,7 +964,7 @@
     ctx.strokeRect(24, 24, 652, 952);
     const cor = nivel.nome === "Bronze" ? "#ffffff" : "#33270a";
     textoCentrado(ctx, "CARTA DO JOGADOR", 350, 92, "900 42px system-ui,sans-serif", cor, 600);
-    textoCentrado(ctx, "⭐", 350, 320, "240px system-ui,sans-serif", cor);
+    desenharIconeCanvas(ctx, "star", 350, 320, 240, cor);
     textoCentrado(ctx, nome, 350, 540, "900 56px system-ui,sans-serif", cor, 610);
     textoCentrado(ctx, modalidade || "Esportes FJU", 350, 612, "700 38px system-ui,sans-serif", cor, 610);
     textoCentrado(ctx, regiaoNome(), 350, 668, "600 32px system-ui,sans-serif", cor, 610);
@@ -955,11 +990,11 @@
       btn.onclick = () => {
         LS.set("v27Escuro", !LS.get("v27Escuro", false));
         aplicarEscuro();
-        toast(LS.get("v27Escuro", false) ? "Modo escuro ligado 🌙" : "Modo claro ligado ☀️");
+        toast(LS.get("v27Escuro", false) ? "Modo escuro ligado" : "Modo claro ligado");
       };
       document.body.appendChild(btn);
     }
-    btn.textContent = escuro ? "☀️" : "🌙";
+    btn.innerHTML = icone(escuro ? "light_mode" : "dark_mode");
     btn.title = escuro ? "Modo claro" : "Modo escuro";
     btn.setAttribute("aria-label", btn.title);
   }
@@ -974,7 +1009,7 @@
       btn.id = "v27-visitante-btn";
       btn.className = "btn branco";
       btn.type = "button";
-      btn.textContent = "👀 Entrar como visitante (só olhar)";
+      btn.innerHTML = icone("visibility") + " Entrar como visitante (só olhar)";
       btn.onclick = () => telaVisitante();
       cartao.appendChild(btn);
       const ajuda = document.createElement("p");
@@ -1003,14 +1038,14 @@
     const controles = document.createElement("div");
     controles.className = "v27-banner-controles";
     controles.innerHTML = `<button type="button" id="v27-banner-altura">${
-      ajustado ? "🖼️ Banner: altura ajustada" : "🖼️ Banner: imagem completa"}</button>`;
+      ajustado ? icone("image") + " Banner: altura ajustada" : icone("image") + " Banner: imagem completa"}</button>`;
     banner.after(controles);
     controles.querySelector("#v27-banner-altura").onclick = () => {
       LS.set("v27BannerAjustado", !LS.get("v27BannerAjustado", false));
       tela.classList.toggle("v27-banner-ajustado", LS.get("v27BannerAjustado", false));
-      controles.querySelector("#v27-banner-altura").textContent =
+      controles.querySelector("#v27-banner-altura").innerHTML =
         LS.get("v27BannerAjustado", false)
-          ? "🖼️ Banner: altura ajustada" : "🖼️ Banner: imagem completa";
+          ? icone("image") + " Banner: altura ajustada" : icone("image") + " Banner: imagem completa";
     };
   }
 
@@ -1032,7 +1067,7 @@
         const chave = "v27Lembrete_" + ev.id + "_" + ev.data;
         if (!LS.get(chave, false)) {
           LS.set(chave, true);
-          notificar("Lembrete de jogo ⚽", "Amanhã tem " + ev.titulo
+          notificar("Lembrete de jogo", "Amanhã tem " + ev.titulo
             + (ev.hora ? " às " + ev.hora : "") + (ev.local ? " — " + ev.local : "") + ".");
         }
       }
@@ -1046,9 +1081,9 @@
           + (Array.isArray(t.jogadores) ? t.jogadores.length : 0), 0);
         const antes = LS.get("v27InscricoesVistas_" + regiaoId(), null);
         if (antes !== null && totalPessoas > antes) {
-          notificar("Inscrição nova! 🎉",
+          notificar("Inscrição nova!",
             (totalPessoas - antes) + " pessoa(s) nova(s) se inscreveram na região (total: "
-            + totalPessoas + "). Veja em Administração → Inscrições.");
+            + totalPessoas + "). Veja em Administração, em Inscrições.");
         }
         LS.set("v27InscricoesVistas_" + regiaoId(), totalPessoas);
       } catch (e) { /* sem internet: confere na próxima abertura */ }
@@ -1057,7 +1092,10 @@
 
   /* ---------------- home: hub Novidades + seções ---------------- */
   /* arte única por item: Material Symbols Rounded (Google, Apache
-     2.0), SVGs livres em simbolos-fonte/material/ — nada de emoji */
+     2.0), SVGs livres em simbolos-fonte/material/ — nada de emoji.
+     Novidades é só do usuário normal: o acesso de líder/ADM
+     ("Organizar as Novidades") fica na área de Administração
+     (app.js, telaAdmin), fora daqui. */
   const ATALHOS = [
     ["eventos", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M180-80q-24 0-42-18t-18-42v-620q0-24 18-42t42-18h65v-28q0-13.6 9.2-22.8 9.2-9.2 22.8-9.2 14.02 0 23.51 9.2Q310-861.6 310-848v28h340v-28q0-13.6 9.2-22.8 9.2-9.2 22.8-9.2 14.03 0 23.51 9.2Q715-861.6 715-848v28h65q24 0 42 18t18 42v620q0 24-18 42t-42 18H180Zm0-60h600v-430H180v430Zm0-490h600v-130H180v130Zm0 0v-130 130Zm300 230q-17 0-28.5-11.5T440-440q0-17 11.5-28.5T480-480q17 0 28.5 11.5T520-440q0 17-11.5 28.5T480-400Zm-160 0q-17 0-28.5-11.5T280-440q0-17 11.5-28.5T320-480q17 0 28.5 11.5T360-440q0 17-11.5 28.5T320-400Zm320 0q-17 0-28.5-11.5T600-440q0-17 11.5-28.5T640-480q17 0 28.5 11.5T680-440q0 17-11.5 28.5T640-400ZM480-240q-17 0-28.5-11.5T440-280q0-17 11.5-28.5T480-320q17 0 28.5 11.5T520-280q0 17-11.5 28.5T480-240Zm-160 0q-17 0-28.5-11.5T280-280q0-17 11.5-28.5T320-320q17 0 28.5 11.5T360-280q0 17-11.5 28.5T320-240Zm320 0q-17 0-28.5-11.5T600-280q0-17 11.5-28.5T640-320q17 0 28.5 11.5T680-280q0 17-11.5 28.5T640-240Z"/></svg>', "Eventos e treinos"], ["resultados", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M608-365q-14 0-24.5-10.5T573-400v-160q0-14 10.5-24.5T608-595h99q14 0 24.5 10.5T742-560v160q0 14-10.5 24.5T707-365h-99Zm15-50h69v-130h-69v130Zm-355 0h94q10.83 0 17.92 7.12 7.08 7.11 7.08 18 0 10.88-7.08 17.88-7.09 7-17.92 7H253q-14 0-24.5-10.5T218-400v-69q0-14 10.5-24.5T253-504h84v-41h-94q-10.83 0-17.92-7.12-7.08-7.11-7.08-18 0-10.88 7.08-17.88 7.09-7 17.92-7h109q14 0 24.5 10.5T387-560v69q0 14-10.5 24.5T352-456h-84v41ZM140-160q-24 0-42-18t-18-42v-520q0-24 18-42t42-18h150v-50q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v50h260v-50q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v50h150q24 0 42 18t18 42v520q0 24-18 42t-42 18H140Zm10-70h305v-35q0-10.83 7.12-17.92 7.11-7.08 18-7.08 10.88 0 17.88 7.08 7 7.09 7 17.92v35h305v-500H505v35q0 10.83-7.12 17.92-7.11 7.08-18 7.08-10.88 0-17.88-7.08-7-7.09-7-17.92v-35H150v500Zm0 0v-500 500Zm330-293q-13 0-21.5-8.5T450-553q0-13 8.5-21.5T480-583q13 0 21.5 8.5T510-553q0 13-8.5 21.5T480-523Zm0 146q-13 0-21.5-8.5T450-407q0-13 8.5-21.5T480-437q13 0 21.5 8.5T510-407q0 13-8.5 21.5T480-377Z"/></svg>', "Resultados"],
     ["votacoes", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M180-80q-24 0-42-18t-18-42v-175q0-10.57 4-21.13 4-10.57 12-18.87l98-109q9-10 21.5-10t21.37 8.87Q285-457 285.5-444.5 286-432 278-423l-98 108h600l-92-105q-8-9-7.28-20.93.72-11.92 8.64-20.12Q698-470 711-470t22 10l92 105q8 8 11.5 18.67Q840-325.67 840-315v175q0 24-18 42t-42 18H180Zm0-60h600v-115H180v115Zm262-245L283-544q-19-19-17-42.5t20-41.5l212-212q16.93-16.56 41.97-17.28Q565-858 583-840l159 159q17 17 17.5 40.5T740-597L528-385q-17 17-42 18t-44-18Zm249-257L541-792 333-584l150 150 208-208ZM180-140v-115 115Z"/></svg>', "Enquete e votação"], ["mural", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="m506-413-56-72q-5-6-12-5.5t-12 6.5l-63 83q-5 8-1.1 16 3.89 8 13.1 8h331q9.21 0 13.1-8 3.9-8-1.1-16l-97-131q-5-6-12-6t-12 6l-91 119ZM260-200q-24 0-42-18t-18-42v-560q0-24 18-42t42-18h560q24 0 42 18t18 42v560q0 24-18 42t-42 18H260Zm0-60h560v-560H260v560ZM140-80q-24 0-42-18t-18-42v-590q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v590h590q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32Q742.75-80 730-80H140Zm120-740v560-560Z"/></svg>', "Mural e fotos"],
@@ -1069,12 +1107,10 @@
     ["regioes", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="m592-127-243-86-188 75q-8 3-15 1.5t-13-5.5q-6-4-9.5-10t-3.5-14v-565q0-13 7.5-23t19.5-15l182-64q5-2 10-2.5t10-.5q5 0 10 .5t10 2.5l243 85 187-75q8-3 15-2t13 5q6 4 9.5 10.5T840-795v572q0 11-7.5 19T814-192l-182 65q-5 2-10 2.5t-10 .5q-5 0-10-.5t-10-2.5Zm-14-68v-505l-196-66v505l196 66Zm60 0 142-47v-512l-142 54v505Zm-458-12 142-54v-505l-142 47v512Zm458-493v505-505Zm-316-66v505-505Z"/></svg>', "Regiões e convite"], ["projetos", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M480-84q-5.32 0-9.88-1-4.56-1-9.12-3-139-47-220-168.5t-81-266.61V-719q0-19.26 10.88-34.66Q181.75-769.07 199-776l260-97q11-4 21-4t21 4l260 97q17.25 6.93 28.13 22.34Q800-738.26 800-719v195.89Q800-378 719-256.5T499-88q-4.56 2-9.12 3T480-84Zm0-59q115-38 187.5-143.5T740-523v-196l-260-98-260 98v196q0 131 72.5 236.5T480-143Zm0-337Z"/></svg>', "Projetos da FJU"],
     ["carteirinha", '<svg viewBox="0 0 960 960" fill="none" stroke="currentColor" stroke-width="64" aria-hidden="true"><rect x="90" y="190" width="780" height="580" rx="90"/><circle cx="330" cy="430" r="105" fill="currentColor" stroke="none"/><path d="M170 700c35-105 105-155 160-155s125 50 160 155" fill="currentColor" stroke="none"/><path d="M565 390h215M565 520h215" stroke-linecap="round"/></svg>', "Carteirinha do jovem"],
     ["agenda", '<svg viewBox="0 0 960 960" fill="none" stroke="currentColor" stroke-width="64" aria-hidden="true"><rect x="130" y="180" width="700" height="650" rx="80"/><path d="M130 380h700M300 110v150M660 110v150" stroke-linecap="round"/><circle cx="320" cy="540" r="42" fill="currentColor" stroke="none"/><circle cx="480" cy="540" r="42" fill="currentColor" stroke="none"/><circle cx="640" cy="540" r="42" fill="currentColor" stroke="none"/><circle cx="320" cy="700" r="42" fill="currentColor" stroke="none"/><circle cx="480" cy="700" r="42" fill="currentColor" stroke="none"/></svg>', "Agenda da semana"],
-    ["admin", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M690.88-270q25.88 0 44-19T753-333.88q0-25.88-18.12-44t-44-18.12Q665-396 646-377.88q-19 18.12-19 44T646-289q19 19 44.88 19Zm-1.38 125q33.5 0 60.5-14t46-40q-26-14-51.96-21t-54-7q-28.04 0-54.54 7T584-199q19 26 45.5 40t60 14ZM480-877q5 0 10.5 1t10.5 3l260 97q17.25 6.93 28.13 22.34Q800-738.26 800-719v187q0 12.33-9 20.66-9 8.34-21 8.34t-21-9q-9-9-9-21v-186l-260-96-260 96v197q0 70 21 129.5T295-286q33 47 74.5 80.5T451-154q11 5 16 16.5t.38 22.63Q462-103 449.5-98 437-93 425-98q-125-51-195-170.74Q160-388.48 160-522v-197q0-19.26 10.88-34.66Q181.75-769.07 199-776l260-97q5.25-2.4 10.5-3.2 5.25-.8 10.5-.8ZM692.5-80Q615-80 560-135.5T505-267q0-78.43 54.99-133.72Q614.98-456 693-456q77 0 132.5 55.28Q881-345.43 881-267q0 76-55.5 131.5T692.5-80ZM480-479Z"/></svg>', "Área do líder"],
   ];
   function gradeAtalhos(clara) {
     return `<div class="v27-grade${clara ? " v27-grade-clara" : ""}">`
-      + ATALHOS.filter(([nome]) => nome !== "admin" || ehAdmin())
-        .map(([nome, icone, rotulo]) =>
+      + ATALHOS.map(([nome, icone, rotulo]) =>
           `<button type="button" class="v27-atalho" data-v27-ir="${nome}">
              <span class="icone">${icone}</span><strong>${esc(rotulo)}</strong></button>`).join("")
       + `</div>`;
@@ -1089,7 +1125,7 @@
     const alvo = new Date(V.estado.torneioData).getTime();
     if (!alvo || alvo < Date.now() - DIA) return "";
     return `<div class="cartao v27-contagem">
-      <h2>🏆 Contagem regressiva pro torneio</h2>
+      <h2>${icone("emoji_events")} Contagem regressiva pro torneio</h2>
       <div class="relogio" id="v27-relogio">
         <div><strong data-u="d">–</strong><span>dias</span></div>
         <div><strong data-u="h">–</strong><span>horas</span></div>
@@ -1171,18 +1207,18 @@
   function htmlVersiculo() {
     const v = versiculoDoDia();
     if (!v || !v.texto) return "";
-    return `<div class="v27-versiculo"><div style="font-size:26px">📖</div>
+    return `<div class="v27-versiculo"><div style="font-size:26px">${icone("menu_book")}</div>
       <p class="ref" style="margin:0 0 4px">Versículo do dia • ${dataBR(hojeISO())}</p>
       <p class="texto">“${esc(v.texto)}”</p>
       ${v.ref ? `<p class="ref">${esc(v.ref)}</p>` : ""}
       <p class="sub">Muda sozinho todo dia, pela data.</p>
       <button type="button" class="btn pequeno claro" data-v27-ir="diversao"
-        style="margin-top:10px">🎡 Roleta de versículos</button></div>`;
+        style="margin-top:10px">${icone("attractions")} Roleta de versículos</button></div>`;
   }
   function htmlFotoDia() {
     const f = V.estado.fotoDia;
     if (!f || !f.img) return "";
-    return `<div class="cartao v27-foto-dia"><h2>📸 Foto do dia</h2>
+    return `<div class="cartao v27-foto-dia"><h2>${icone("photo_camera")} Foto do dia</h2>
       <img src="${f.img}" alt="Foto do dia">
       ${f.legenda ? `<p class="sub" style="margin-top:8px">${esc(f.legenda)}</p>` : ""}</div>`;
   }
@@ -1193,12 +1229,12 @@
     return `<div class="v27-item">${caixaData(ev.data)}
       <div class="cresce"><strong>${esc(titulo)}</strong>
         <div class="mini">${esc([ev.modalidade, ev.hora, ev.local].filter(Boolean).join(" • "))}</div>
-        ${tipo === "treino" ? `<div class="mini">🏃 Treino — convite aberto</div>` : ""}
+        ${tipo === "treino" ? `<div class="mini">${icone("sprint")} Treino — convite aberto</div>` : ""}
         ${tipo === "amistoso" && ev.placarA !== null && ev.placarA !== undefined
           ? `<div class="mini">Placar: ${esc(ev.placarA)} x ${esc(ev.placarB)}</div>` : ""}
       </div>
       <button type="button" class="btn pequeno ${quero ? "" : "claro"}"
-        data-v27-quero="${esc(ev.id)}">${quero ? "✅ Vou!" : "Quero ir"}</button></div>`;
+        data-v27-quero="${esc(ev.id)}">${quero ? icone("check_circle") + " Vou!" : "Quero ir"}</button></div>`;
   }
   function ligarQueroIr(raiz, aoMudar) {
     (raiz || tela).querySelectorAll("[data-v27-quero]").forEach(b => {
@@ -1208,7 +1244,7 @@
         const i = V.meu.queroIr.indexOf(id);
         if (i >= 0) V.meu.queroIr.splice(i, 1); else V.meu.queroIr.push(id);
         await salvarMeu();
-        toast(i >= 0 ? "Removido da sua lista." : "Beleza! Você marcou que vai. 🎉");
+        toast(i >= 0 ? "Removido da sua lista." : "Beleza! Você marcou que vai.");
         if (aoMudar) aoMudar();
         else montarHome(true);
       };
@@ -1219,7 +1255,7 @@
     const proximos = (V.estado.eventos || []).filter(e => e.data >= hoje)
       .sort((a, b) => String(a.data).localeCompare(String(b.data))).slice(0, 3);
     if (!proximos.length) return "";
-    return `<div class="cartao"><h2>📅 Próximos eventos</h2>`
+    return `<div class="cartao"><h2>${icone("calendar_month")} Próximos eventos</h2>`
       + proximos.map(ev => itemEventoHtml(ev, "evento")).join("")
       + `<button type="button" class="btn claro" data-v27-ir="eventos">Ver calendário completo</button></div>`;
   }
@@ -1227,7 +1263,7 @@
     const recentes = (V.estado.resultados || []).slice()
       .sort((a, b) => String(b.data || "").localeCompare(String(a.data || ""))).slice(0, 3);
     if (!recentes.length) return "";
-    return `<div class="cartao"><h2>⚽ Resultados da semana</h2>`
+    return `<div class="cartao"><h2>${icone("sports_soccer")} Resultados da semana</h2>`
       + recentes.map(r => `<div class="v27-placar"><span>${esc(r.timeA)}</span>
           <span class="nums">${esc(r.placarA)} x ${esc(r.placarB)}</span>
           <span>${esc(r.timeB)}</span></div>
@@ -1242,12 +1278,12 @@
       : (V.usuarios || []).filter(u => u.dados.votoEnquete === i).length);
     const total = votos.reduce((a, b) => a + b, 0);
     const meuVoto = V.meu ? V.meu.votoEnquete : -1;
-    return `<div class="cartao"><h2>🗳️ Enquete da região</h2>
+    return `<div class="cartao"><h2>${icone("how_to_vote")} Enquete da região</h2>
       <p class="sub">${esc(e.pergunta)}</p>`
       + e.opcoes.map((op, i) => {
         const pct = total ? Math.round(votos[i] * 100 / total) : 0;
         return `<button type="button" class="v27-opcao ${meuVoto === i ? "sel" : ""}"
-            data-v27-voto="${i}">${meuVoto === i ? "✅ " : ""}${esc(op)}
+            data-v27-voto="${i}">${meuVoto === i ? icone("check_circle") + " " : ""}${esc(op)}
             <span style="float:right;color:var(--cinza)">${votos[i]} voto(s) • ${pct}%</span></button>
           <div class="v27-barra"><i style="width:${pct}%"></i></div>`;
       }).join("")
@@ -1264,7 +1300,7 @@
       b.onclick = async () => {
         V.meu.votoEnquete = Number(b.dataset.v27Voto);
         await salvarMeu();
-        toast("Voto registrado! 🗳️");
+        toast("Voto registrado!");
         if (aoMudar) aoMudar(); else montarHome(true);
       };
     });
@@ -1413,7 +1449,7 @@
     });
   }
   function telaProjetos() {
-    abrirTela("projetos", cabecalho("🛡️ Projetos da FJU",
+    abrirTela("projetos", cabecalho(icone("shield") + "Projetos da FJU",
       "Conheça um pouquinho de cada um")
       + `<div class="cartao"><h2>Cada projeto, um propósito</h2>
          <p class="sub">A Força Jovem Universal tem projetos para todos os
@@ -1436,7 +1472,7 @@
          <div class="v29-faixa-projeto">
            <img class="v29-logo-topo" src="icons/logo.png?v=2" alt="Esportes FJU">
            <div class="cresce"><h2>${esc(p.nome)}</h2><p>${esc(p.lema)}</p></div>
-           <button type="button" class="v29-voltar" data-v27-ir="projetos" aria-label="Voltar">←</button>
+           <button type="button" class="v29-voltar" data-v27-ir="projetos" aria-label="Voltar">${icone("arrow_back")}</button>
          </div>
          <div class="v29-risco"></div>
          <div class="cartao v29-projeto-detalhe">
@@ -1448,7 +1484,7 @@
              <p class="sub">${esc(p.paraQuem)}</p>
              <span class="v29-selo">O que faz</span>
              <p class="sub">${esc(p.oQueFaz)}</p>
-             <button type="button" class="btn v29-btn-projeto" data-v27-ir="projetos">← Ver todos os projetos</button>
+             <button type="button" class="btn v29-btn-projeto" data-v27-ir="projetos">${icone("arrow_back")} Ver todos os projetos</button>
            </div></div>
        </div>`);
     ligarAtalhos(tela);
@@ -1513,7 +1549,7 @@
     abrirTela("carteirinha", carregandoHtml("Carteirinha do jovem"));
     await carregar(); await garantirCodigoConvite().catch(() => {});
     const nivel = nivelDe(V.meu.pontos || 0);
-    abrirTela("carteirinha", cabecalho("🪪 Carteirinha do jovem",
+    abrirTela("carteirinha", cabecalho(icone("badge") + "Carteirinha do jovem",
         "Gerada no seu aparelho, com sua foto, região e nível")
       + `<div class="cartao" style="text-align:center">
            <div class="avatar" style="width:96px;height:96px;font-size:42px;margin:0 auto">
@@ -1526,8 +1562,8 @@
              • ${V.meu.pontos || 0} pontos</p>
            <div id="v211-carteirinha-previa"></div>
            <div class="v27-linha-acoes" style="justify-content:center">
-             <button class="btn pequeno" data-v211="carteirinha-baixar">⬇️ Baixar carteirinha (PNG)</button>
-             <button class="btn pequeno claro" data-v211="carteirinha-compartilhar">📤 Compartilhar</button>
+             <button class="btn pequeno" data-v211="carteirinha-baixar">${icone("download")} Baixar carteirinha (PNG)</button>
+             <button class="btn pequeno claro" data-v211="carteirinha-compartilhar">${icone("share")} Compartilhar</button>
            </div>
            <p class="sub">A foto é a do seu perfil. Para trocar, toque na sua foto no topo do site.</p>
          </div>`);
@@ -1556,10 +1592,10 @@
         if (!canvasAtual) gerar(fotoImg, logoImg);
         if (b.dataset.v211 === "carteirinha-baixar") {
           baixarCanvas(canvasAtual, "carteirinha-fju.png");
-          toast("Carteirinha baixada! 🪪");
+          toast("Carteirinha baixada!");
         } else {
           await compartilharCanvas(canvasAtual, "carteirinha-fju.png",
-            "Minha carteirinha do Esportes FJU! 🪪");
+            "Minha carteirinha do Esportes FJU!");
         }
       };
     });
@@ -1572,7 +1608,7 @@
     const itens = (V.estado.agendaSemana || []).slice()
       .sort((a, b) => a.dia - b.dia || String(a.hora || "").localeCompare(String(b.hora || "")));
     const ordem = [1, 2, 3, 4, 5, 6, 0];
-    abrirTela("agenda", cabecalho("🗓️ Agenda da semana da FJU",
+    abrirTela("agenda", cabecalho(icone("calendar_month") + "Agenda da semana da FJU",
         "Dias e horários fixos da região, sempre visíveis")
       + ordem.map(dia => {
           const doDia = itens.filter(i => Number(i.dia) === dia);
@@ -1586,10 +1622,10 @@
               : `<p class="sub">Nada fixo neste dia.</p>`)
             + `</div>`;
         }).join("")
-      + (ehAdmin() ? `<button class="btn" data-v211-agenda-novo>＋ Adicionar dia/horário fixo</button>
+      + (ehAdmin() ? `<button class="btn" data-v211-agenda-novo>${icone("add")} Adicionar dia/horário fixo</button>
            <p class="sub">Só líder/ADM monta a agenda; todo mundo vê.</p>`
           : `<p class="sub">Horários fixos da sua região. Eventos especiais ficam em Eventos e treinos.</p>`));
-    const formAgenda = item => formV27(item ? "Editar agenda" : "Novo item da agenda", [
+    const formAgenda = item => { if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; } formV27(item ? "Editar agenda" : "Novo item da agenda", [
       { id: "dia", rotulo: "Dia da semana", tipo: "select",
         opcoes: DIAS_SEMANA, valor: item ? DIAS_SEMANA[item.dia] : DIAS_SEMANA[hoje] },
       { id: "hora", rotulo: "Hora", tipo: "time", valor: item && item.hora },
@@ -1603,8 +1639,8 @@
       V.estado.agendaSemana = V.estado.agendaSemana || [];
       if (item) Object.assign(item, dados);
       else V.estado.agendaSemana.push(Object.assign({ id: novoId("ag") }, dados));
-      if (await salvarEstado()) { toast("Agenda salva! 🗓️"); telaAgenda(); }
-    });
+      if (await salvarEstado()) { toast("Agenda salva!"); telaAgenda(); }
+    }); };
     const btnNovo = tela.querySelector("[data-v211-agenda-novo]");
     if (btnNovo) btnNovo.onclick = () => formAgenda(null);
     tela.querySelectorAll("[data-v211-agenda-editar]").forEach(b => {
@@ -1612,11 +1648,11 @@
         .find(i => i.id === b.dataset.v211AgendaEditar));
     });
     tela.querySelectorAll("[data-v211-agenda-excluir]").forEach(b => {
-      b.onclick = () => confirmarExcluir("este item da agenda", async () => {
+      b.onclick = () => { if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; } confirmarExcluir("este item da agenda", async () => {
         V.estado.agendaSemana = (V.estado.agendaSemana || [])
           .filter(i => i.id !== b.dataset.v211AgendaExcluir);
         if (await salvarEstado()) telaAgenda();
-      });
+      }); };
     });
   }
 
@@ -1628,8 +1664,8 @@
     await processarConvitePendente().catch(() => {});
     await carregarRankingRegioes().catch(() => {});
     const nivel = nivelDe(V.meu.pontos || 0);
-    abrirTela("hub", cabecalho("✨ Novidades", "Tudo das novidades na sua região")
-      + `<div class="cartao"><h2>Olá, ${esc((meuNome() || "").split(" ")[0])}! 👋</h2>
+    abrirTela("hub", cabecalho(icone("auto_awesome") + "Novidades", "Tudo das novidades na sua região")
+      + `<div class="cartao"><h2>Olá, ${esc((meuNome() || "").split(" ")[0])}! ${icone("waving_hand")}</h2>
            <p class="sub">Você tem <strong>${V.meu.pontos || 0} pontos</strong>
            <span class="v27-selo-nivel ${nivel.classe}">${nivel.nome}</span>
            • ${V.meu.figurinhas.length} figurinha(s) • ${V.meu.medalhas.length} medalha(s)</p>
@@ -1648,6 +1684,13 @@
     limparTimers();
     const telao = document.querySelector("#v27-telao");
     if (telao) { telao.remove(); return; }
+    /* Organizar as Novidades mora na área de Administração: o voltar
+       de lá retorna para a Administração, não para as Novidades */
+    if (V.telaV27 === "admin" && window.__v27AdminDaAdministracao) {
+      window.__v27AdminDaAdministracao = false;
+      V.telaV27 = "";
+      if (typeof telaAdmin === "function") { telaAdmin(); return; }
+    }
     if (V.telaV27 === "projeto") telaProjetos();
     else if (V.telaV27 && V.telaV27 !== "hub" && V.telaV27 !== "visitante") telaHub();
     else if (typeof telaInicio === "function" && uid()) telaInicio();
@@ -1669,6 +1712,7 @@
 
   /* ---------------- eventos, treinos, amistosos, espera ---------------- */
   function formEvento(tipo, item) {
+    if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; }
     const ehAmistoso = tipo === "amistoso";
     formV27((item ? "Editar " : "Novo ") + tipo, [
       ehAmistoso
@@ -1694,7 +1738,7 @@
       const lista = V.estado[tipo === "evento" ? "eventos" : tipo === "treino" ? "treinos" : "amistosos"];
       if (item) Object.assign(item, v);
       else lista.push(Object.assign({ id: novoId(tipo[0]) }, v));
-      if (await salvarEstado()) { toast("Salvo! 📅"); telaEventos(); }
+      if (await salvarEstado()) { toast("Salvo!"); telaEventos(); }
     });
   }
   async function telaEventos() {
@@ -1711,20 +1755,20 @@
           itemEventoHtml(ev, tipo) + botoesAdminItem(tipo + "-editar", tipo + "-excluir", ev.id)).join("")
         : `<p class="sub">${vazio}</p>`)
       + botaoNovoAdmin(tipo + "-novo", "Adicionar " + tipo) + `</div>`;
-    abrirTela("eventos", cabecalho("📅 Eventos da região",
+    abrirTela("eventos", cabecalho(icone("calendar_month") + "Eventos da região",
         "Calendário, treinos e amistosos — toque em Quero ir")
       + htmlContagem()
-      + secao("📅 Calendário de eventos", eventos, "evento",
+      + secao(icone("calendar_month") + "Calendário de eventos", eventos, "evento",
           "Nenhum evento marcado ainda." + (ehAdmin() ? " Toque em Adicionar evento." : ""))
-      + secao("🏃 Convites para treino", treinos, "treino", "Nenhum treino marcado ainda.")
+      + secao(icone("sprint") + "Convites para treino", treinos, "treino", "Nenhum treino marcado ainda.")
       + (proximosTreinos().length
-          ? `<div class="cartao"><h2>⏰ Lembrete de treino — você vai?</h2>
+          ? `<div class="cartao"><h2>${icone("alarm")} Lembrete de treino — você vai?</h2>
                <p class="sub">Responda Sim ou Não para o líder saber quantos vão.</p>`
             + proximosTreinos().map(htmlLembreteTreino).join("") + `</div>`
           : "")
-      + secao("🤝 Desafio/amistoso entre regiões", amistosos, "amistoso",
+      + secao(icone("handshake") + "Desafio/amistoso entre regiões", amistosos, "amistoso",
           "Nenhum amistoso marcado ainda.")
-      + `<div class="cartao"><h2>⏰ Lembrete do jogo</h2>
+      + `<div class="cartao"><h2>${icone("alarm")} Lembrete do jogo</h2>
            <p class="sub">Nos eventos que você marcou "Quero ir", o site avisa um dia antes
            (ao abrir o site; com permissão, também por notificação).</p>
            <button class="btn claro" data-v27="notificacao">Ativar notificações neste aparelho</button></div>`
@@ -1737,7 +1781,7 @@
     const acoes = { notificacao: async () => {
       if (!("Notification" in window)) { toast("Este navegador não tem notificação."); return; }
       const p = await Notification.requestPermission();
-      toast(p === "granted" ? "Notificações ativadas! 🔔" : "Permissão não concedida.");
+      toast(p === "granted" ? "Notificações ativadas!" : "Permissão não concedida.");
     } };
     for (const tipo of ["evento", "treino", "amistoso"]) {
       acoes[tipo + "-novo"] = () => formEvento(tipo, null);
@@ -1763,15 +1807,15 @@
       `<div class="v27-item"><div class="cresce"><strong>${esc(e.nome)}</strong>
         <div class="mini">${esc(e.modalidade)} (${esc(rotuloGenero(e.genero))})</div></div>
         ${ehAdmin() ? `<button class="btn pequeno perigo" data-v27="espera-remover" data-id="${esc(e.id)}">Remover</button>` : ""}</div>`).join("");
-    return `<div class="cartao"><h2>⏳ Lista de espera</h2>
+    return `<div class="cartao"><h2>${icone("hourglass_top")} Lista de espera</h2>
       <p class="sub">Modalidade lotou? Entre na lista de espera que o líder chama quando abrir vaga.</p>
-      ${minha ? `<p class="sub">✅ Você está na espera de <strong>${esc(minha.modalidade)}</strong>
+      ${minha ? `<p class="sub">${icone("check_circle")} Você está na espera de <strong>${esc(minha.modalidade)}</strong>
           (${esc(rotuloGenero(minha.genero))}).</p>
         <button class="btn branco" data-v27="espera-sair">Sair da lista de espera</button>`
         : `<button class="btn claro" data-v27="espera-entrar">Entrar na lista de espera</button>`}
       ${aprovados ? `<h2 style="margin-top:14px">Na lista (confirmados pelo líder)</h2>${aprovados}` : ""}
       ${ehAdmin() && listaAdmin ? `<h2 style="margin-top:14px">Pedidos aguardando (só líder/ADM vê)</h2>${listaAdmin}` : ""}
-      ${ehAdmin() ? `<button class="btn" data-v27="espera-adicionar">＋ Adicionar pessoa à lista</button>` : ""}
+      ${ehAdmin() ? `<button class="btn" data-v27="espera-adicionar">${icone("add")} Adicionar pessoa à lista</button>` : ""}
       </div>`;
   }
   function ligarAcoesEspera(acoes, redesenhar) {
@@ -1783,7 +1827,7 @@
     ], async v => {
       V.meu.espera = { modalidade: v.modalidade, genero: v.genero, ts: Date.now() };
       await salvarMeu();
-      toast("Você entrou na lista de espera de " + v.modalidade + ". ⏳");
+      toast("Você entrou na lista de espera de " + v.modalidade + ".");
       redesenhar();
     });
     acoes["espera-sair"] = async () => {
@@ -1823,6 +1867,7 @@
     return [...mapa.values()].sort((a, b) => b.qtd - a.qtd);
   }
   function formResultado(item) {
+    if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; }
     formV27(item ? "Editar resultado" : "Novo resultado", [
       { id: "modalidade", rotulo: "Modalidade", tipo: "select",
         opcoes: [""].concat((window.MODALIDADES || []).map(m => m.nome)),
@@ -1836,10 +1881,11 @@
       if (!v.timeA || !v.timeB) { toast("Escreva os dois times."); return; }
       if (item) Object.assign(item, v);
       else V.estado.resultados.push(Object.assign({ id: novoId("r") }, v));
-      if (await salvarEstado()) { toast("Resultado salvo! ⚽"); telaResultados(); }
+      if (await salvarEstado()) { toast("Resultado salvo!"); telaResultados(); }
     });
   }
   function formSumula(item) {
+    if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; }
     const golsTexto = item ? (item.gols || [])
       .map(g => g.nome + " | " + (g.time || "") + " | " + g.qtd).join("\n") : "";
     formV27(item ? "Editar súmula" : "Nova súmula do jogo", [
@@ -1864,7 +1910,7 @@
         placarA: v.placarA, timeB: v.timeB, placarB: v.placarB, gols };
       if (item) Object.assign(item, dados);
       else V.estado.sumulas.push(Object.assign({ id: novoId("s") }, dados));
-      if (await salvarEstado()) { toast("Súmula salva! 📋"); telaResultados(); }
+      if (await salvarEstado()) { toast("Súmula salva!"); telaResultados(); }
     });
   }
   async function telaResultados() {
@@ -1875,9 +1921,9 @@
     const sumulas = (V.estado.sumulas || []).slice()
       .sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
     const art = artilharia();
-    abrirTela("resultados", cabecalho("⚽ Resultados e súmulas",
+    abrirTela("resultados", cabecalho(icone("scoreboard") + "Resultados e súmulas",
         "Placares da semana, súmula do jogo e artilharia")
-      + `<div class="cartao"><h2>⚽ Resultados dos jogos</h2>`
+      + `<div class="cartao"><h2>${icone("sports_soccer")} Resultados dos jogos</h2>`
       + (resultados.length ? resultados.map(r =>
           `<div class="v27-placar"><span>${esc(r.timeA)}</span>
              <span class="nums">${esc(r.placarA)} x ${esc(r.placarB)}</span>
@@ -1886,18 +1932,18 @@
           + botoesAdminItem("resultado-editar", "resultado-excluir", r.id)).join("")
         : `<p class="sub">Nenhum resultado publicado ainda.</p>`)
       + botaoNovoAdmin("resultado-novo", "Publicar resultado") + `</div>`
-      + `<div class="cartao"><h2>📋 Súmulas</h2>`
+      + `<div class="cartao"><h2>${icone("assignment")} Súmulas</h2>`
       + (sumulas.length ? sumulas.map(s =>
           `<div class="v27-item"><div class="cresce">
              <strong>${esc(s.timeA)} ${esc(s.placarA)} x ${esc(s.placarB)} ${esc(s.timeB)}</strong>
              <div class="mini">${esc([s.modalidade, dataBR(s.data)].filter(Boolean).join(" • "))}</div>
-             ${(s.gols || []).length ? `<div class="mini">⚽ ${s.gols.map(g =>
+             ${(s.gols || []).length ? `<div class="mini">${icone("sports_soccer")} ${s.gols.map(g =>
                esc(g.nome) + " (" + esc(g.qtd) + ")").join(", ")}</div>` : ""}
            </div></div>`
           + botoesAdminItem("sumula-editar", "sumula-excluir", s.id)).join("")
         : `<p class="sub">Nenhuma súmula ainda. A súmula guarda o placar e quem fez os gols/pontos.</p>`)
       + botaoNovoAdmin("sumula-nova", "Nova súmula") + `</div>`
-      + `<div class="cartao"><h2>👟 Artilharia</h2>`
+      + `<div class="cartao"><h2>${icone("sports_soccer")} Artilharia</h2>`
       + (art.length ? `<div class="v27-ranking">` + art.slice(0, 15).map((a, i) =>
           `<div class="v27-item"><span class="pos">${i + 1}º</span>
              <div class="cresce"><strong>${esc(a.nome)}</strong>
@@ -1922,18 +1968,94 @@
   }
 
   /* ---------------- votações: enquete, melhor jogador, palpite, torcida, satisfação ---------------- */
+  /* Enquete estilo WhatsApp (pedido do mestre Caio): campo da pergunta,
+     opção 1 e, ao escrever nela, aparece a opção 2 (e assim por diante),
+     botão "Adicionar opção" e botão de remover em cada opção. Nada de
+     separar por vírgula/linha: cada opção é um campo. Os dados salvos
+     continuam os mesmos de antes ({pergunta, opcoes:[...], ativa, ts}),
+     então os votos já registrados (pelo número da opção) seguem valendo. */
   function formEnquete() {
+    if (!ehAdmin()) { toast("Só líder/ADM pode criar a enquete."); return; }
     const e = V.estado.enquete || {};
-    formV27("Enquete da região", [
-      { id: "pergunta", rotulo: "Pergunta", valor: e.pergunta },
-      { id: "opcoes", rotulo: "Opções (uma por linha)", tipo: "textarea", linhas: 4,
-        valor: (e.opcoes || []).join("\n") },
-    ], async v => {
-      const opcoes = v.opcoes.split("\n").map(x => x.trim()).filter(Boolean);
-      if (!v.pergunta || opcoes.length < 2) { toast("Escreva a pergunta e pelo menos 2 opções."); return; }
-      V.estado.enquete = { pergunta: v.pergunta, opcoes, ativa: true, ts: Date.now() };
-      if (await salvarEstado()) { toast("Enquete publicada! 🗳️"); telaVotacoes(); }
+    const MAX_OPCOES = 12;
+    abrirModal(`<h2>${icone("how_to_vote")} Enquete da região</h2>
+      <label class="rotulo" for="enquete-pergunta">Pergunta</label>
+      <input class="campo" id="enquete-pergunta" value="${esc(e.pergunta || "")}"
+        placeholder="Ex.: Qual modalidade você quer no próximo torneio?">
+      <label class="rotulo">Opções</label>
+      <div id="enquete-opcoes"></div>
+      <button type="button" class="enquete-adicionar" id="enquete-adicionar">
+        ${icone("add")} Adicionar opção</button>
+      <p class="sub">Escreva a opção 1 e a próxima aparece sozinha.
+        Pode ter até ${MAX_OPCOES} opções.</p>
+      <button class="btn" id="enquete-salvar">Publicar enquete</button>
+      <button class="btn branco" id="enquete-cancelar">Cancelar</button>`);
+    const caixa = $("#enquete-opcoes");
+    const linhas = () => [...caixa.querySelectorAll(".enquete-opcao-linha")];
+    const valores = () => linhas().map(l => l.querySelector("input").value);
+    const renumerar = () => linhas().forEach((l, i) => {
+      l.querySelector("input").placeholder = "Opção " + (i + 1);
+      l.querySelector(".enquete-opcao-remover").hidden = linhas().length < 2;
     });
+    const adicionarLinha = (valor, focar) => {
+      if (linhas().length >= MAX_OPCOES) return null;
+      const linha = document.createElement("div");
+      linha.className = "enquete-opcao-linha";
+      linha.innerHTML = `<input class="campo" value="${esc(valor || "")}">
+        <button type="button" class="enquete-opcao-remover"
+          aria-label="Remover esta opção" title="Remover esta opção">${icone("close")}</button>`;
+      caixa.appendChild(linha);
+      const input = linha.querySelector("input");
+      input.addEventListener("input", () => {
+        /* escreveu na última opção: a próxima aparece sozinha */
+        if (input.value.trim() && linha === linhas()[linhas().length - 1]) {
+          adicionarLinha("");
+        }
+        renumerar();
+      });
+      input.addEventListener("keydown", ev => {
+        if (ev.key !== "Enter") return;
+        ev.preventDefault();
+        const proxima = linhas()[linhas().indexOf(linha) + 1]
+          || adicionarLinha("");
+        if (proxima) (proxima.querySelector ? proxima.querySelector("input") : proxima).focus();
+      });
+      linha.querySelector(".enquete-opcao-remover").onclick = () => {
+        linha.remove();
+        if (!linhas().length) adicionarLinha("");
+        /* se a última ficou preenchida, volta a ter uma vazia no fim */
+        const vs = valores();
+        if (vs.length && vs[vs.length - 1].trim()) adicionarLinha("");
+        renumerar();
+      };
+      renumerar();
+      if (focar) input.focus();
+      return linha;
+    };
+    const existentes = (e.opcoes || []).filter(o => String(o || "").trim());
+    existentes.forEach(o => adicionarLinha(o));
+    adicionarLinha("");   /* opção 1 vazia, ou a próxima depois das atuais */
+    $("#enquete-adicionar").onclick = () => {
+      if (linhas().length >= MAX_OPCOES) {
+        toast("A enquete pode ter no máximo " + MAX_OPCOES + " opções.");
+        return;
+      }
+      const vazia = linhas().find(l => !l.querySelector("input").value.trim());
+      if (vazia) vazia.querySelector("input").focus();
+      else adicionarLinha("", true);
+    };
+    $("#enquete-cancelar").onclick = fecharModal;
+    $("#enquete-salvar").onclick = async () => {
+      const pergunta = $("#enquete-pergunta").value.trim();
+      const opcoes = valores().map(x => x.trim()).filter(Boolean);
+      if (!pergunta || opcoes.length < 2) {
+        toast("Escreva a pergunta e pelo menos 2 opções.");
+        return;
+      }
+      fecharModal();
+      V.estado.enquete = { pergunta, opcoes, ativa: true, ts: Date.now() };
+      if (await salvarEstado()) { toast("Enquete publicada!"); telaVotacoes(); }
+    };
   }
   async function telaVotacoes() {
     abrirTela("votacoes", carregandoHtml("Votações"));
@@ -1954,17 +2076,17 @@
     const palpiteCerto = campeaoAtual && V.meu.palpite
       && norm(V.meu.palpite) === norm(campeaoAtual);
     const jaPremiou = V.meu.palpitePremio === campeaoAtual && campeaoAtual;
-    abrirTela("votacoes", cabecalho("🗳️ Enquete e votações",
+    abrirTela("votacoes", cabecalho(icone("how_to_vote") + "Enquete e votações",
         "Sua opinião conta na região")
-      + (htmlEnquete(false) || `<div class="cartao"><h2>🗳️ Enquete da região</h2>
+      + (htmlEnquete(false) || `<div class="cartao"><h2>${icone("how_to_vote")} Enquete da região</h2>
            <p class="sub">Nenhuma enquete aberta agora.</p>
            ${ehAdmin() ? `<button class="btn" data-v27="enquete-editar">Criar enquete</button>` : ""}</div>`)
-      + `<div class="cartao"><h2>🌟 Melhor jogador da rodada</h2>`
+      + `<div class="cartao"><h2>${icone("star")} Melhor jogador da rodada</h2>`
       + (mj && (mj.candidatos || []).length
           ? `<p class="sub">${esc(mj.rodada || "Vote no destaque da rodada")}</p>`
             + mj.candidatos.map(nome =>
               `<button type="button" class="v27-opcao ${V.meu.votoMelhor === nome ? "sel" : ""}"
-                 data-v27-melhor="${esc(nome)}">${V.meu.votoMelhor === nome ? "✅ " : "🌟 "}${esc(nome)}
+                 data-v27-melhor="${esc(nome)}">${V.meu.votoMelhor === nome ? icone("check_circle") + " " : icone("star") + " "}${esc(nome)}
                  <span style="float:right;color:var(--cinza)">${votosMelhor(nome)} voto(s)</span></button>`).join("")
           : `<p class="sub">Nenhuma votação de melhor jogador aberta.</p>`)
       + (ehAdmin() ? `<div class="v27-linha-acoes">
@@ -1972,26 +2094,26 @@
             ${mj ? `<button class="btn pequeno perigo" data-v27="melhor-excluir">Encerrar</button>` : ""}
           </div>` : "")
       + `</div>`
-      + `<div class="cartao"><h2>🔮 Palpite do campeão</h2>
+      + `<div class="cartao"><h2>${icone("auto_awesome")} Palpite do campeão</h2>
            <p class="sub">Acerte quem vai ser o campeão e ganhe a figurinha dourada + 50 pontos!</p>
-           ${campeaoAtual ? `<p class="sub">🏆 Campeão definido: <strong>${esc(campeaoAtual)}</strong></p>` : ""}
+           ${campeaoAtual ? `<p class="sub">${icone("emoji_events")} Campeão definido: <strong>${esc(campeaoAtual)}</strong></p>` : ""}
            ${V.meu.palpite ? `<p class="sub">Seu palpite: <strong>${esc(V.meu.palpite)}</strong></p>` : ""}
            ${palpiteCerto && !jaPremiou
-             ? `<button class="btn" data-v27="palpite-premio">🎉 Você acertou! Pegar figurinha dourada</button>`
-             : jaPremiou ? `<p class="sub">✅ Prêmio do palpite já resgatado.</p>`
+             ? `<button class="btn" data-v27="palpite-premio">${icone("celebration")} Você acertou! Pegar figurinha dourada</button>`
+             : jaPremiou ? `<p class="sub">${icone("check_circle")} Prêmio do palpite já resgatado.</p>`
              : `<button class="btn claro" data-v27="palpite">${V.meu.palpite ? "Trocar meu palpite" : "Dar meu palpite"}</button>`}
            ${ehAdmin() ? `<button class="btn branco" data-v27="campeao-atual">Definir campeão (líder/ADM)</button>` : ""}
          </div>`
-      + `<div class="cartao" style="text-align:center"><h2>📣 Contador de torcida</h2>
+      + `<div class="cartao" style="text-align:center"><h2>${icone("campaign")} Contador de torcida</h2>
            <p style="font-size:44px;font-weight:900;color:var(--verde-escuro)">${totalTorcida}</p>
            <p class="sub">gritos de torcida da região • você já torceu ${V.meu.torcida || 0} vez(es)</p>
-           <button class="btn" data-v27="torcida">📣 Torcer!</button></div>`
-      + `<div class="cartao" style="text-align:center"><h2>⭐ Pesquisa de satisfação</h2>
+           <button class="btn" data-v27="torcida">${icone("campaign")} Torcer!</button></div>`
+      + `<div class="cartao" style="text-align:center"><h2>${icone("star")} Pesquisa de satisfação</h2>
            <p class="sub">Como foi o último evento? Toque nas estrelas.</p>
            <div class="v27-estrelas">${[1, 2, 3, 4, 5].map(n =>
              `<button type="button" data-v27-estrela="${n}"
                 class="${(V.meu.avaliacao || 0) >= n ? "acesa" : ""}"
-                aria-label="${n} estrela(s)">★</button>`).join("")}</div>
+                aria-label="${n} estrela(s)">${icone("star")}</button>`).join("")}</div>
            <p class="sub">${avaliacaoTotal
              ? "Média da região: " + media.toFixed(1).replace(".", ",")
                + " de 5 (" + avaliacaoTotal + " avaliação(ões))"
@@ -2001,14 +2123,14 @@
       b.onclick = async () => {
         V.meu.votoMelhor = b.dataset.v27Melhor;
         await salvarMeu();
-        toast("Voto registrado! 🌟"); telaVotacoes();
+        toast("Voto registrado!"); telaVotacoes();
       };
     });
     tela.querySelectorAll("[data-v27-estrela]").forEach(b => {
       b.onclick = async () => {
         V.meu.avaliacao = Number(b.dataset.v27Estrela);
         await salvarMeu();
-        toast("Obrigado pela avaliação! ⭐"); telaVotacoes();
+        toast("Obrigado pela avaliação!"); telaVotacoes();
       };
     });
     ligarAcoes({
@@ -2045,7 +2167,7 @@
         ], async v => {
           V.meu.palpite = v.palpite;
           await salvarMeu();
-          toast("Palpite registrado: " + v.palpite + " 🔮");
+          toast("Palpite registrado: " + v.palpite);
           telaVotacoes();
         });
       },
@@ -2076,16 +2198,16 @@
     const mural = (V.estado.mural || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
     const galeria = (V.estado.galeria || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
     const campeoes = (V.estado.campeoes || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
-    abrirTela("mural", cabecalho("💬 Mural e fotos",
+    abrirTela("mural", cabecalho(icone("photo_library") + "Mural e fotos",
         "Recados da região, foto do dia e galeria do torneio")
       + htmlFotoDia()
-      + (ehAdmin() ? `<div class="cartao"><h2>📸 Foto do dia (líder/ADM)</h2>
+      + (ehAdmin() ? `<div class="cartao"><h2>${icone("photo_camera")} Foto do dia (líder/ADM)</h2>
            <p class="sub">Escolha a foto que aparece na tela inicial de todo mundo.</p>
            <div class="v27-linha-acoes">
              <button class="btn pequeno" data-v27="foto-dia">Escolher foto do dia</button>
              ${V.estado.fotoDia ? `<button class="btn pequeno perigo" data-v27="foto-dia-remover">Remover</button>` : ""}
            </div></div>` : "")
-      + `<div class="cartao"><h2>💬 Mural de recados</h2>`
+      + `<div class="cartao"><h2>${icone("chat_bubble")} Mural de recados</h2>`
       + (mural.length ? mural.map(m =>
           `<div class="v27-item"><div class="avatar" style="width:44px;height:44px;font-size:19px">
              ${esc((m.nome || "?").trim()[0].toUpperCase())}</div>
@@ -2096,12 +2218,12 @@
            </div>`).join("")
         : `<p class="sub">Nenhum recado ainda. Seja o primeiro!</p>`)
       + (V.meu.muralPendente
-          ? `<p class="sub">⏳ Seu recado está aguardando aprovação do líder: “${esc(V.meu.muralPendente.texto)}”</p>`
+          ? `<p class="sub">${icone("hourglass_top")} Seu recado está aguardando aprovação do líder: “${esc(V.meu.muralPendente.texto)}”</p>`
           : `<textarea class="campo" id="v27-mural-texto" rows="3" maxlength="500"
                placeholder="Escreva um recado para a região…"></textarea>
              <button class="btn claro" data-v27="mural-postar">Postar no mural (passa pelo líder)</button>`)
       + `</div>`
-      + (ehAdmin() && pendentes.length ? `<div class="cartao"><h2>⏳ Recados aguardando aprovação</h2>`
+      + (ehAdmin() && pendentes.length ? `<div class="cartao"><h2>${icone("hourglass_top")} Recados aguardando aprovação</h2>`
           + pendentes.map(u => `<div class="v27-item"><div class="cresce">
               <strong>${esc(u.dados.nome || "Sem nome")}</strong>
               <p>${esc(u.dados.muralPendente.texto)}</p></div>
@@ -2109,8 +2231,8 @@
                 <button class="btn pequeno" data-v27="mural-aprovar" data-id="${esc(u.uid)}">Aprovar</button>
                 <button class="btn pequeno perigo" data-v27="mural-recusar" data-id="${esc(u.uid)}">Recusar</button>
               </div></div>`).join("") + `</div>` : "")
-      + `<div class="cartao"><h2>🖼️ Galeria do torneio</h2>
-           <div class="v27-aviso">⚠️ As fotos da galeria são apagadas automaticamente depois de
+      + `<div class="cartao"><h2>${icone("image")} Galeria do torneio</h2>
+           <div class="v27-aviso">${icone("warning")} As fotos da galeria são apagadas automaticamente depois de
              <strong>30 dias</strong>. Salve no seu aparelho as que quiser guardar.</div>`
       + (galeria.length ? `<div class="v27-galeria">` + galeria.map(f =>
           `<figure><img src="${f.img}" alt="${esc(f.legenda || "Foto do torneio")}" data-v27-foto="${esc(f.id)}">
@@ -2118,13 +2240,13 @@
              ${ehAdmin() ? `<br><button class="link" data-v27="galeria-excluir" data-id="${esc(f.id)}">apagar</button>` : ""}
              </figcaption></figure>`).join("") + `</div>`
         : `<p class="sub">Nenhuma foto na galeria ainda.</p>`)
-      + (ehAdmin() ? `<button class="btn" data-v27="galeria-adicionar">＋ Adicionar foto à galeria</button>` : "")
+      + (ehAdmin() ? `<button class="btn" data-v27="galeria-adicionar">${icone("add")} Adicionar foto à galeria</button>` : "")
       + `</div>`
-      + `<div class="cartao"><h2>🏆 Histórico de campeões</h2>
-           <div class="v27-aviso">⚠️ O histórico guarda os campeões por <strong>1 ano</strong>;
+      + `<div class="cartao"><h2>${icone("emoji_events")} Histórico de campeões</h2>
+           <div class="v27-aviso">${icone("warning")} O histórico guarda os campeões por <strong>1 ano</strong>;
              depois disso é apagado automaticamente.</div>`
       + (campeoes.length ? campeoes.map(c =>
-          `<div class="v27-item"><span style="font-size:30px">🏆</span>
+          `<div class="v27-item"><span style="font-size:30px">${icone("emoji_events")}</span>
              <div class="cresce"><strong>${esc(c.nome)}</strong>
                <div class="mini">${esc([c.modalidade, c.regiao, c.ano].filter(Boolean).join(" • "))}</div></div>
              <button class="btn pequeno claro" data-v27="certificado" data-id="${esc(c.id)}">Certificado PNG</button>
@@ -2132,7 +2254,7 @@
            </div>`).join("")
         : `<p class="sub">Nenhum campeão registrado ainda.</p>`)
       + botaoNovoAdmin("campeao-novo", "Registrar campeão")
-      + `<button class="btn branco" data-v27="certificado-meu">🎓 Gerar meu certificado de campeão</button>
+      + `<button class="btn branco" data-v27="certificado-meu">${icone("school")} Gerar meu certificado de campeão</button>
          </div>`);
     tela.querySelectorAll("[data-v27-foto]").forEach(img => {
       img.onclick = () => abrirModal(`<h2>Foto do torneio</h2>
@@ -2152,7 +2274,7 @@
           { id: "legenda", rotulo: "Legenda (opcional)" },
         ], async v => {
           V.estado.fotoDia = { img: dataUrl, legenda: v.legenda, ts: Date.now() };
-          if (await salvarEstado()) { toast("Foto do dia publicada! 📸"); telaMural(); }
+          if (await salvarEstado()) { toast("Foto do dia publicada!"); telaMural(); }
         });
       }),
       "foto-dia-remover": async () => {
@@ -2164,11 +2286,11 @@
         if (!texto) { toast("Escreva o recado primeiro."); return; }
         if (ehAdmin()) {
           V.estado.mural.push({ id: novoId("m"), nome: meuNome(), texto, ts: Date.now() });
-          if (await salvarEstado()) { toast("Recado publicado no mural! 💬"); telaMural(); }
+          if (await salvarEstado()) { toast("Recado publicado no mural!"); telaMural(); }
         } else {
           V.meu.muralPendente = { texto, ts: Date.now() };
           await salvarMeu();
-          toast("Recado enviado! Ele aparece depois que o líder aprovar. ⏳");
+          toast("Recado enviado! Ele aparece depois que o líder aprovar.");
           telaMural();
         }
       },
@@ -2182,7 +2304,7 @@
         V.estado.mural.push({ id: novoId("m"), nome: u.dados.nome || "Sem nome",
           texto: u.dados.muralPendente.texto, ts: Date.now() });
         if (await salvarEstado()) {
-          toast("Recado aprovado e publicado! 💬");
+          toast("Recado aprovado e publicado!");
           toast("Peça para a pessoa abrir o site de novo para liberar um novo recado.");
           telaMural();
         }
@@ -2201,7 +2323,7 @@
           ], async v => {
             V.estado.galeria.push({ id: novoId("g"), img: dataUrl,
               legenda: v.legenda, ts: Date.now() });
-            if (await salvarEstado()) { toast("Foto adicionada! 🖼️ (apaga sozinha em 30 dias)"); telaMural(); }
+            if (await salvarEstado()) { toast("Foto adicionada! (apaga sozinha em 30 dias)"); telaMural(); }
           });
         });
       },
@@ -2218,7 +2340,7 @@
         if (!v.nome) { toast("Escreva o nome do campeão."); return; }
         V.estado.campeoes.push({ id: novoId("c"), nome: v.nome,
           modalidade: v.modalidade, regiao: regiaoNome(), ano: v.ano, ts: Date.now() });
-        if (await salvarEstado()) { toast("Campeão registrado! 🏆 (fica no histórico por 1 ano)"); telaMural(); }
+        if (await salvarEstado()) { toast("Campeão registrado! (fica no histórico por 1 ano)"); telaMural(); }
       }),
       "campeao-excluir": id => confirmarExcluir("o campeão do histórico", async () => {
         V.estado.campeoes = V.estado.campeoes.filter(c => c.id !== id);
@@ -2236,7 +2358,7 @@
       ], v => {
         baixarCanvas(canvasCertificado(v.nome || meuNome(), v.modalidade, hojeISO()),
           "certificado-campeao.png");
-        toast("Certificado gerado no seu aparelho! 🎓");
+        toast("Certificado gerado no seu aparelho!");
       }),
     });
   }
@@ -2281,11 +2403,11 @@
                <div class="mini">dias: ${p.dias.slice().sort().map(dataBR).join(", ")}</div></div>
              <strong>${p.qtd} presença(s)</strong></div>`).join("") + `</div>`
       : `<p class="sub">${vazio}</p>`;
-    abrirTela("presenca", cabecalho("✅ Presença na igreja",
+    abrirTela("presenca", cabecalho(icone("how_to_reg") + "Presença na igreja",
         "Confirmação de quem compareceu — só controle, a inscrição não fica inválida")
-      + `<div class="v27-aviso">ℹ️ A presença é só um controle de quem está vindo à igreja.
+      + `<div class="v27-aviso">${icone("info")} A presença é só um controle de quem está vindo à igreja.
            Quem não confirmar <strong>não perde a inscrição</strong>.</div>`
-      + (ehAdmin() ? `<div class="cartao"><h2>✅ Confirmar presença de hoje (${dataBR(hoje)})</h2>
+      + (ehAdmin() ? `<div class="cartao"><h2>${icone("check_circle")} Confirmar presença de hoje (${dataBR(hoje)})</h2>
            <p class="sub">Botão ao lado do nome de cada inscrito. Cada dia que a pessoa vier,
              confirme de novo: os dias ficam registrados no nome dela.</p>`
           + (inscritos.length ? inscritos.map(p => {
@@ -2300,16 +2422,17 @@
                     : "Nenhuma presença registrada ainda."}</div></div>
                 <button type="button" class="btn pequeno ${veioHoje ? "" : "claro"}"
                   data-v27-presenca="${esc(p.chave)}" data-nome="${esc(p.nome)}">
-                  ${veioHoje ? "✅ Veio hoje" : "Confirmar presença"}</button></div>`;
+                  ${veioHoje ? icone("check_circle") + " Veio hoje" : "Confirmar presença"}</button></div>`;
             }).join("")
             : `<p class="sub">Nenhum inscrito encontrado na região ainda.</p>`)
           + `</div>` : "")
-      + `<div class="cartao"><h2>🏅 Ranking de presença do mês</h2>`
+      + `<div class="cartao"><h2>${icone("workspace_premium")} Ranking de presença do mês</h2>`
       + listaRanking(rankingMes, "Nenhuma presença registrada neste mês ainda.") + `</div>`
-      + `<div class="cartao"><h2>📋 Presenças registradas (geral)</h2>`
+      + `<div class="cartao"><h2>${icone("assignment")} Presenças registradas (geral)</h2>`
       + listaRanking(rankingGeral, "Nenhuma presença registrada ainda.") + `</div>`);
     tela.querySelectorAll("[data-v27-presenca]").forEach(b => {
       b.onclick = async () => {
+        if (!ehAdmin()) { toast("Só líder/ADM confirma presença."); return; }
         const chave = b.dataset.v27Presenca;
         V.estado.presencas = V.estado.presencas || {};
         const registro = V.estado.presencas[chave]
@@ -2320,7 +2443,7 @@
           toast("Presença de hoje desfeita para " + registro.nome + ".");
         } else {
           registro.dias.push(hoje);
-          toast("Presença confirmada: " + registro.nome + " ✅");
+          toast("Presença confirmada: " + registro.nome);
         }
         V.estado.presencas[chave] = registro;
         if (await salvarEstado()) telaPresenca();
@@ -2330,6 +2453,7 @@
 
   /* ---------------- diversão: versículo, quiz, quem sou eu, desafio, missão, medalha ---------------- */
   function formPergunta(tipo, atual) {
+    if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; }
     const ehQuiz = tipo === "quiz";
     formV27(ehQuiz ? "Quiz bíblico da semana" : "Quem sou eu? bíblico", [
       { id: "pergunta", rotulo: ehQuiz ? "Pergunta" : "Dica (sem falar o nome)",
@@ -2345,12 +2469,12 @@
         semana: semanaAtual() };
       if (ehQuiz) V.estado.quiz = Object.assign({ pergunta: v.pergunta }, dados);
       else V.estado.quemSouEu = Object.assign({ dica: v.pergunta }, dados);
-      if (await salvarEstado()) { toast("Publicado para esta semana! 🎮"); telaDiversao(); }
+      if (await salvarEstado()) { toast("Publicado para esta semana!"); telaDiversao(); }
     });
   }
   function htmlPergunta(tipo) {
     const dados = tipo === "quiz" ? V.estado.quiz : V.estado.quemSouEu;
-    const titulo = tipo === "quiz" ? "🧠 Quiz bíblico da semana" : "🕵️ Quem sou eu? bíblico";
+    const titulo = tipo === "quiz" ? icone("psychology") + " Quiz bíblico da semana" : icone("person_search") + " Quem sou eu? bíblico";
     const jaRespondeu = tipo === "quiz"
       ? V.meu.quizSemana === (dados && dados.semana)
       : V.meu.quemSemana === (dados && dados.semana);
@@ -2360,8 +2484,8 @@
     } else if (jaRespondeu) {
       const acertou = tipo === "quiz" ? V.meu.quizAcertou : V.meu.quemAcertou;
       corpo = `<p class="sub">${esc(dados.pergunta || dados.dica)}</p>
-        <p class="sub">${acertou ? "✅ Você acertou esta semana! Volte na próxima."
-          : "❌ Não foi dessa vez. A resposta certa era: <strong>"
+        <p class="sub">${acertou ? icone("check_circle") + " Você acertou esta semana! Volte na próxima."
+          : icone("cancel") + " Não foi dessa vez. A resposta certa era: <strong>"
             + esc(dados.opcoes[dados.correta] || "") + "</strong>. Semana que vem tem outra!"}</p>`;
     } else {
       corpo = `<p class="sub">${esc(dados.pergunta || dados.dica)}</p>
@@ -2378,7 +2502,8 @@
   }
   function htmlDesafioMissao(tipo) {
     const dados = tipo === "desafio" ? V.estado.desafio : V.estado.missao;
-    const titulo = tipo === "desafio" ? "🔥 Desafio da semana" : "🕶️ Missão secreta do líder";
+    const titulo = tipo === "desafio" ? "Desafio da semana" : "Missão secreta do líder";
+    const iconeTitulo = icone(tipo === "desafio" ? "local_fire_department" : "visibility_off");
     const feito = tipo === "desafio"
       ? V.meu.desafioSemana === (dados && dados.semana)
       : V.meu.missaoSemana === (dados && dados.semana);
@@ -2388,23 +2513,23 @@
     } else if (feito) {
       corpo = `<p class="sub"><strong>${esc(dados.titulo || titulo)}</strong></p>
         <p class="sub">${esc(dados.descricao)}</p>
-        <p class="sub">✅ Concluído esta semana. Parabéns!</p>`;
+        <p class="sub">${icone("check_circle")} Concluído esta semana. Parabéns!</p>`;
     } else if (tipo === "missao") {
       corpo = `<p class="sub">O líder deixou uma missão secreta para esta semana,
           valendo 30 pontos + figurinha especial.</p>
-        <button class="btn claro" data-v27="missao-revelar">🕶️ Revelar minha missão</button>
+        <button class="btn claro" data-v27="missao-revelar">${icone("visibility_off")} Revelar minha missão</button>
         <div id="v27-missao-texto" hidden>
           <p class="sub" style="margin-top:10px"><strong>${esc(dados.titulo || "Missão secreta")}</strong><br>
           ${esc(dados.descricao)}</p>
-          <button class="btn" data-v27="missao-concluir">✅ Cumpri a missão!</button>
+          <button class="btn" data-v27="missao-concluir">${icone("check_circle")} Cumpri a missão!</button>
         </div>`;
     } else {
       corpo = `<p class="sub"><strong>${esc(dados.titulo || "Desafio da semana")}</strong></p>
         <p class="sub">${esc(dados.descricao)}</p>
         <p class="sub">Valendo 30 pontos + figurinha especial.</p>
-        <button class="btn" data-v27="desafio-concluir">✅ Concluí o desafio!</button>`;
+        <button class="btn" data-v27="desafio-concluir">${icone("check_circle")} Concluí o desafio!</button>`;
     }
-    return `<div class="cartao"><h2>${titulo}</h2>${corpo}`
+    return `<div class="cartao"><h2>${iconeTitulo} ${titulo}</h2>${corpo}`
       + (ehAdmin() ? `<div class="v27-linha-acoes">
           <button class="btn pequeno claro" data-v27="${tipo}-editar">${dados ? "Trocar" : "Criar"} (líder/ADM)</button>
           ${dados ? `<button class="btn pequeno perigo" data-v27="${tipo}-excluir">Excluir</button>` : ""}
@@ -2416,27 +2541,27 @@
     await carregar();
     const versiculos = versiculosPool(V.estado);
     const rankingQuiz = rankingPontos().slice(0, 10);
-    abrirTela("diversao", cabecalho("🎮 Quiz e desafios",
+    abrirTela("diversao", cabecalho(icone("quiz") + "Quiz e desafios",
         "Pontos e figurinhas toda semana")
-      + `<div class="v27-versiculo"><div style="font-size:26px">🎡</div>
+      + `<div class="v27-versiculo"><div style="font-size:26px">${icone("attractions")}</div>
            <p class="texto" id="v27-roleta-texto">${versiculos.length
              ? "Gire a roleta e receba um versículo para o seu dia."
              : "O líder ainda não colocou versículos na roleta."}</p>
            <p class="ref" id="v27-roleta-ref"></p>
            ${versiculos.length ? `<button type="button" class="btn pequeno" data-v27="roleta"
-             style="margin-top:10px">🎡 Girar a roleta de versículos</button>` : ""}
+             style="margin-top:10px">${icone("attractions")} Girar a roleta de versículos</button>` : ""}
          </div>`
       + htmlPergunta("quiz") + htmlPergunta("quem")
       + htmlDesafioMissao("desafio") + htmlDesafioMissao("missao")
-      + `<div class="cartao"><h2>🎖️ Medalha por código</h2>
+      + `<div class="cartao"><h2>${icone("military_tech")} Medalha por código</h2>
            <p class="sub">Recebeu um código do líder (em evento, torneio…)? Digite aqui para ganhar a medalha e os pontos.</p>
            <input class="campo" id="v27-medalha-codigo" placeholder="Ex.: FJU2026"
              style="text-transform:uppercase">
            <button class="btn claro" data-v27="medalha-resgatar">Resgatar medalha</button>
            ${V.meu.medalhas.length ? `<div class="v27-medalhas">${V.meu.medalhas.map(m =>
-             `<span class="v27-medalha">🎖️ ${esc(m)}</span>`).join("")}</div>` : ""}
+             `<span class="v27-medalha">${icone("military_tech")} ${esc(m)}</span>`).join("")}</div>` : ""}
          </div>`
-      + `<div class="cartao"><h2>🏅 Ranking de pontos (quiz e desafios)</h2>`
+      + `<div class="cartao"><h2>${icone("workspace_premium")} Ranking de pontos (quiz e desafios)</h2>`
       + (rankingQuiz.length ? `<div class="v27-ranking">` + rankingQuiz.map((u, i) =>
           `<div class="v27-item"><span class="pos">${i + 1}º</span>
              <div class="cresce"><strong>${esc(u.dados.nome || "Sem nome")}</strong>
@@ -2456,7 +2581,7 @@
             tipo === "quiz" ? "Resposta certa!" : "Você descobriu quem era!");
         } else {
           await salvarMeu();
-          toast("Não foi dessa vez. Semana que vem tem outra! 💪");
+          toast("Não foi dessa vez. Semana que vem tem outra!");
         }
         telaDiversao();
       };
@@ -2471,7 +2596,7 @@
         if (!v.descricao) { toast("Escreva a descrição."); return; }
         const dados = { titulo: v.titulo, descricao: v.descricao, semana: semanaAtual() };
         if (tipo === "desafio") V.estado.desafio = dados; else V.estado.missao = dados;
-        if (await salvarEstado()) { toast("Publicado para esta semana! 🎮"); telaDiversao(); }
+        if (await salvarEstado()) { toast("Publicado para esta semana!"); telaDiversao(); }
       });
     };
     ligarAcoes({
@@ -2529,7 +2654,7 @@
         const medalha = (V.estado.medalhasCodigos || {})[codigo];
         if (!codigo || !medalha) { toast("Código não encontrado. Confira com o líder."); return; }
         if (V.meu.medalhas.includes(medalha.titulo)) {
-          toast("Você já tem essa medalha. 🎖️"); return;
+          toast("Você já tem essa medalha."); return;
         }
         V.meu.medalhas.push(medalha.titulo);
         await premiar(Number(medalha.pontos) || 0, null,
@@ -2552,7 +2677,7 @@
     const tenho = V.meu.figurinhas.includes(codigo);
     const raridade = raridadeDe(codigo);
     return `<div class="v27-figurinha v27-fig-${tenho ? raridade : "bloqueada"}">
-      <span class="escudo">${tenho ? "🛡️" : "❔"}</span>
+      <span class="escudo">${icone(tenho ? "shield" : "help")}</span>
       <strong>${tenho ? esc(tituloFigurinha(codigo)) : "Ainda não tem"}</strong>
       <span class="raridade">${tenho ? esc(raridade) : "bloqueada"}</span>
       ${tenho ? `<span class="cod">${esc(codigo)}</span>
@@ -2564,14 +2689,14 @@
     await carregar();
     const catalogo = catalogoFigurinhas();
     const tenho = catalogo.filter(c => V.meu.figurinhas.includes(c)).length;
-    abrirTela("album", cabecalho("🃏 Álbum de figurinhas",
+    abrirTela("album", cabecalho(icone("style") + "Álbum de figurinhas",
         "Geradas no seu aparelho — no servidor fica só o código de cada uma")
       + `<div class="cartao"><h2>Seu álbum: ${tenho} de ${catalogo.length}</h2>
            <div class="v27-barra"><i style="width:${catalogo.length ? Math.round(tenho * 100 / catalogo.length) : 0}%"></i></div>
            <p class="sub">Ganhe figurinhas no quiz, quem sou eu, desafio, missão e palpite do campeão.
              Comuns, raras e douradas, com brilho holográfico. Toque em Baixar PNG para guardar/compartilhar.</p>
            <div class="v27-album">${catalogo.map(figurinhaHtml).join("")}</div></div>`
-      + `<div class="cartao"><h2>⭐ Carta do jogador</h2>
+      + `<div class="cartao"><h2>${icone("star")} Carta do jogador</h2>
            <p class="sub">Sua carta com nível, pontos, figurinhas e medalhas — gerada no aparelho.</p>
            <label class="rotulo">Sua modalidade</label>
            <select class="campo" id="v27-carta-modalidade">
@@ -2593,7 +2718,7 @@
         canvas.className = "v27-canvas-previa";
         previa.appendChild(canvas);
         baixarCanvas(canvas, "carta-do-jogador.png");
-        toast("Carta gerada! ⭐");
+        toast("Carta gerada!");
       }
     });
     ligarFotoTorcida(tela);
@@ -2608,7 +2733,7 @@
       .find(p => norm(p.nome) === norm(meuNome()));
     const diasPresenca = minhaPresenca ? minhaPresenca.dias || [] : [];
     const tabela = rankingPontos();
-    abrirTela("perfil", cabecalho("⭐ Perfil do jogador",
+    abrirTela("perfil", cabecalho(icone("badge") + "Perfil do jogador",
         "Pontos, nível, medalhas e presenças")
       + `<div class="cartao" style="text-align:center">
            <div class="avatar" style="width:84px;height:84px;font-size:36px;margin:0 auto">
@@ -2621,22 +2746,22 @@
            <p style="font-size:40px;font-weight:900;color:var(--verde-escuro)">${V.meu.pontos || 0} pontos</p>
            ${nivel.falta ? `<p class="sub">Faltam ${nivel.falta} pontos para o nível ${nivel.proximo}</p>
              <div class="v27-barra"><i style="width:${Math.min(100, Math.round((V.meu.pontos || 0) * 100 / (nivel.nome === "Bronze" ? 100 : 300)))}%"></i></div>`
-             : `<p class="sub">Nível máximo! 🏆</p>`}
-           <p class="sub">🃏 ${V.meu.figurinhas.length} figurinha(s) • 🎖️ ${V.meu.medalhas.length} medalha(s)
-             • ✅ ${diasPresenca.length} presença(s) registrada(s)</p>
+             : `<p class="sub">Nível máximo! ${icone("emoji_events")}</p>`}
+           <p class="sub">${icone("style")} ${V.meu.figurinhas.length} figurinha(s) • ${icone("military_tech")} ${V.meu.medalhas.length} medalha(s)
+             • ${icone("check_circle")} ${diasPresenca.length} presença(s) registrada(s)</p>
            ${V.meu.medalhas.length ? `<div class="v27-medalhas" style="justify-content:center">
-             ${V.meu.medalhas.map(m => `<span class="v27-medalha">🎖️ ${esc(m)}</span>`).join("")}</div>` : ""}
+             ${V.meu.medalhas.map(m => `<span class="v27-medalha">${icone("military_tech")} ${esc(m)}</span>`).join("")}</div>` : ""}
            ${diasPresenca.length ? `<p class="sub">Dias de presença: ${
              diasPresenca.slice().sort().map(dataBR).join(", ")}</p>` : ""}
            <div class="v27-linha-acoes" style="justify-content:center">
              <button class="btn pequeno claro" data-v27-ir="album">Meu álbum</button>
-             <button class="btn pequeno claro" data-v27-ir="historico">🕘 Meu histórico</button>
-             <button class="btn pequeno claro" data-v27-ir="amigos">👥 Desafio dos amigos</button>
+             <button class="btn pequeno claro" data-v27-ir="historico">${icone("history")} Meu histórico</button>
+             <button class="btn pequeno claro" data-v27-ir="amigos">${icone("group")} Desafio dos amigos</button>
              <button class="btn pequeno claro" data-v27-ir="diversao">Ganhar pontos</button>
-             <button class="btn pequeno claro" data-v27="escuro">${LS.get("v27Escuro", false) ? "☀️ Modo claro" : "🌙 Modo escuro"}</button>
+             <button class="btn pequeno claro" data-v27="escuro">${LS.get("v27Escuro", false) ? icone("light_mode") + " Modo claro" : icone("dark_mode") + " Modo escuro"}</button>
            </div></div>`
-      + `<div class="cartao"><h2>📊 Tabela de pontos do ano (${new Date().getFullYear()})</h2>
-           <div class="v27-aviso">⚠️ A tabela de pontos <strong>zera todo ano em janeiro</strong>,
+      + `<div class="cartao"><h2>${icone("bar_chart")} Tabela de pontos do ano (${new Date().getFullYear()})</h2>
+           <div class="v27-aviso">${icone("warning")} A tabela de pontos <strong>zera todo ano em janeiro</strong>,
              para todo mundo começar junto de novo.</div>`
       + (tabela.length ? `<div class="v27-ranking">` + tabela.slice(0, 30).map((u, i) =>
           `<div class="v27-item"><span class="pos">${i + 1}º</span>
@@ -2660,14 +2785,14 @@
     const modalidades = (window.MODALIDADES || []).map(m => m.nome)
       .filter(nome => (V.estado.uniforme || {})[nome] || (V.estado.escalacao || {})[nome]);
     const mostrar = modalidades.length ? modalidades : ["Futsal"];
-    abrirTela("time", cabecalho("👕 Uniforme e escalação",
+    abrirTela("time", cabecalho(icone("apparel") + "Uniforme e escalação",
         "Cor, escudo e quem entra em campo")
       + mostrar.map(nome => {
           const u = (V.estado.uniforme || {})[nome] || {};
           const escalacao = (V.estado.escalacao || {})[nome] || [];
           return `<div class="cartao"><h2>${esc(nome)}</h2>
             <div class="v27-uniforme">
-              <div class="v27-camisa" style="background:linear-gradient(150deg,${esc(u.cor1 || "#0b6b34")},${esc(u.cor2 || "#2e9e5b")})">👕</div>
+              <div class="v27-camisa" style="background:linear-gradient(150deg,${esc(u.cor1 || "#0b6b34")},${esc(u.cor2 || "#2e9e5b")})">${icone("apparel")}</div>
               <div><strong>Uniforme</strong>
                 <div class="mini" style="color:var(--cinza)">Cor principal ${esc(u.cor1 || "verde")}
                   • detalhe ${esc(u.cor2 || "verde claro")}${u.escudo ? " • escudo " + esc(u.escudo) : ""}</div></div>
@@ -2681,7 +2806,7 @@
           </div>`;
         }).join("")
       + (ehAdmin() ? `<div class="cartao"><h2>Outra modalidade</h2>
-           <button class="btn" data-v27="time-outra">＋ Uniforme/escalação de outra modalidade</button></div>` : ""));
+           <button class="btn" data-v27="time-outra">${icone("add")} Uniforme/escalação de outra modalidade</button></div>` : ""));
     const editar = nome => {
       const u = (V.estado.uniforme || {})[nome] || {};
       formV27("Uniforme e escalação — " + nome, [
@@ -2693,7 +2818,7 @@
       ], async v => {
         V.estado.uniforme[nome] = { cor1: v.cor1, cor2: v.cor2, escudo: v.escudo };
         V.estado.escalacao[nome] = v.escalacao.split("\n").map(x => x.trim()).filter(Boolean);
-        if (await salvarEstado()) { toast("Uniforme e escalação salvos! 👕"); telaTime(); }
+        if (await salvarEstado()) { toast("Uniforme e escalação salvos!"); telaTime(); }
       });
     };
     ligarAcoes({
@@ -2723,17 +2848,17 @@
     const grupo = typeof normalizarLinkGrupoWhatsApp === "function"
       ? normalizarLinkGrupoWhatsApp(S.regiao && S.regiao.linkWhatsApp) : "";
     const link = linkConvite();
-    abrirTela("regioes", cabecalho("🗺️ Regiões ativas e convite",
+    abrirTela("regioes", cabecalho(icone("map") + "Regiões ativas e convite",
         "Onde o Esportes FJU está acontecendo")
-      + `<div class="cartao"><h2>🗺️ Mapa das regiões ativas</h2>
+      + `<div class="cartao"><h2>${icone("map")} Mapa das regiões ativas</h2>
            <p class="sub">${regioes.length} região(ões) ativa(s) no Esportes FJU.
              A sua está destacada.</p>
            <div class="v27-regioes">${regioes.map(r =>
              `<div class="v27-regiao ${r.id === regiaoId() ? "atual" : ""}">
-                <div class="pin">📍</div><strong>${esc(r.nome)}</strong>
+                <div class="pin">${icone("location_on")}</div><strong>${esc(r.nome)}</strong>
                 <span>${r.id === regiaoId() ? "você está aqui" : "região ativa"}</span></div>`).join("")}
            </div></div>`
-      + `<div class="cartao"><h2>💬 Falar com o líder no WhatsApp</h2>
+      + `<div class="cartao"><h2>${icone("chat_bubble")} Falar com o líder no WhatsApp</h2>
            ${whatsLider ? `<a class="btn" style="text-decoration:none" target="_blank" rel="noopener noreferrer"
                href="https://wa.me/${esc(typeof whatsappDigitos === "function" ? whatsappDigitos(whatsLider) : whatsLider)}?text=${encodeURIComponent("Olá! Sou do Esportes FJU (" + regiaoNome() + ") e preciso falar com o líder.")}">
                Chamar o líder no WhatsApp</a>`
@@ -2745,7 +2870,7 @@
            ${ehAdmin() ? `<button class="btn branco" data-v27="lider-whats">
              ${whatsLider ? "Trocar" : "Cadastrar"} WhatsApp do líder (líder/ADM)</button>` : ""}
          </div>`
-      + `<div class="cartao" style="text-align:center"><h2>📲 Convite com QR Code</h2>
+      + `<div class="cartao" style="text-align:center"><h2>${icone("qr_code_2")} Convite com QR Code</h2>
            <p class="sub">Mostre este código para um amigo entrar no Esportes FJU da sua região,
              ou compartilhe o link.</p>
            <div id="v27-qr-caixa"></div>
@@ -2769,7 +2894,7 @@
           placeholder: "83999990000" },
       ], async v => {
         V.estado.liderWhats = v.numero.replace(/\D/g, "");
-        if (await salvarEstado()) { toast("WhatsApp do líder salvo! 💬"); telaRegioes(); }
+        if (await salvarEstado()) { toast("WhatsApp do líder salvo!"); telaRegioes(); }
       }),
       "convite-copiar": () => {
         if (typeof copiarTextoSite === "function") copiarTextoSite(link);
@@ -2803,14 +2928,14 @@
       .filter(u => (u.dados.figurinhas || []).length).length;
     return `<div class="cartao v28-jovens">
       <div class="v28-jovens-numero">${total}</div>
-      <div class="cresce"><h2>👥 Jovens na região</h2>
+      <div class="cresce"><h2>${icone("group")} Jovens na região</h2>
         <p class="sub">${total === 1
           ? "1 jovem já entrou no Esportes FJU de " + esc(regiaoNome()) + "."
           : total + " jovens já entraram no Esportes FJU de " + esc(regiaoNome()) + "."}
           ${comFigurinha ? comFigurinha + " já têm figurinha no álbum." : ""}
           Convide um amigo e esse número cresce!</p>
         <button type="button" class="btn pequeno claro" data-v27-ir="amigos">
-          👥 Desafio dos amigos</button></div></div>`;
+          ${icone("group")} Desafio dos amigos</button></div></div>`;
   }
 
   /* ---- 3. desafio dos amigos: código próprio + link ?convite=CODIGO ---- */
@@ -2879,7 +3004,7 @@
         + (nova ? " e ganhou a figurinha do convite" : "") + " +20 pontos");
       const salvou = await salvarMeu();
       if (salvou) LS.del("v28ConvitePendente");
-      toast("🎉 Convite resgatado! Você entrou pelo convite de "
+      toast("Convite resgatado! Você entrou pelo convite de "
         + (dono.dados.nome || "um amigo") + ": +20 pontos"
         + (nova ? " e figurinha nova no álbum!" : "!"));
       return true;
@@ -2889,7 +3014,7 @@
     const amigos = amigosQueEntraram();
     const podeResgatar = amigos.length >= 1
       && !(V.meu.figurinhas || []).includes("esp:amigos");
-    return `<div class="cartao"><h2>👥 Desafio dos amigos</h2>
+    return `<div class="cartao"><h2>${icone("group")} Desafio dos amigos</h2>
       <p class="sub">Seu código de convite é
         <strong class="v28-codigo-inline">${esc(V.meu.codigoConviteAmigo || "…")}</strong>.
         ${amigos.length
@@ -2898,7 +3023,7 @@
           : "Nenhum amigo entrou pelo seu convite ainda. Compartilhe seu link!"}
         ${podeResgatar ? "Você já pode resgatar a figurinha do desafio!" : ""}</p>
       <button type="button" class="btn claro" data-v27-ir="amigos">
-        ${podeResgatar ? "🃏 Resgatar minha figurinha" : "Compartilhar meu convite"}</button></div>`;
+        ${podeResgatar ? icone("style") + " Resgatar minha figurinha" : "Compartilhar meu convite"}</button></div>`;
   }
   async function telaAmigos() {
     abrirTela("amigos", carregandoHtml("Desafio dos amigos"));
@@ -2915,7 +3040,7 @@
         || (V.agregados && (V.agregados.codigos || {})[normalizarCodigoConvite(V.meu.convidadoPor)]
           ? { dados: { nome: V.agregados.codigos[normalizarCodigoConvite(V.meu.convidadoPor)] } }
           : null)) : null;
-    abrirTela("amigos", cabecalho("👥 Desafio dos amigos",
+    abrirTela("amigos", cabecalho(icone("group_add") + "Desafio dos amigos",
         "Convide amigos e ganhem figurinha juntos")
       + `<div class="cartao" style="text-align:center">
            <h2>Seu código de convite</h2>
@@ -2930,35 +3055,35 @@
              <button class="btn pequeno claro" data-v28="convite-compartilhar">Compartilhar</button>
              <button class="btn pequeno claro" data-v28="codigo-copiar">Copiar código</button>
            </div></div>`
-      + `<div class="cartao"><h2>🎉 Amigos que entraram pelo seu convite: ${amigos.length}</h2>`
+      + `<div class="cartao"><h2>${icone("celebration")} Amigos que entraram pelo seu convite: ${amigos.length}</h2>`
       + (amigos.length
           ? amigos.map(u => `<div class="v27-item"><div class="cresce">
               <strong>${esc(u.dados.nome || "Sem nome")}</strong>
               <div class="mini">entrou pelo seu código ${esc(V.meu.codigoConviteAmigo)}${
                 u.dados.conviteResgatadoEm
                   ? " em " + dataBR(new Date(u.dados.conviteResgatadoEm).toISOString()) : ""}</div>
-              </div><span>✅</span></div>`).join("")
+              </div><span>${icone("check_circle")}</span></div>`).join("")
           : `<p class="sub">Ainda nenhum. Compartilhe seu link no WhatsApp
               e chame a galera pro próximo jogo!</p>`)
       + (temFigurinhaAmigos
-          ? `<p class="sub">🃏 Você já resgatou a figurinha
+          ? `<p class="sub">${icone("style")} Você já resgatou a figurinha
               <strong>${esc(tituloFigurinha("esp:amigos"))}</strong>. Veja no álbum!</p>
              <button class="btn claro" data-v27-ir="album">Ver meu álbum</button>`
           : amigos.length >= 1
             ? `<button class="btn" data-v28="amigos-resgatar">
-                 🃏 Resgatar figurinha do desafio (+30 pontos)</button>`
+                 ${icone("style")} Resgatar figurinha do desafio (+30 pontos)</button>`
             : `<p class="sub">Quando o primeiro amigo entrar pelo seu convite,
                  o botão de resgatar a figurinha aparece aqui.</p>`)
       + `</div>`
       + (V.meu.convidadoPor
-          ? `<div class="cartao"><h2>🤝 Quem me convidou</h2>
+          ? `<div class="cartao"><h2>${icone("handshake")} Quem me convidou</h2>
                <p class="sub">Você entrou pelo convite de
                <strong>${esc(quemMeConvidou ? quemMeConvidou.dados.nome || "um amigo" : "um amigo")}</strong>
                (código ${esc(V.meu.convidadoPor)})${
                  V.meu.conviteResgatadoEm
                    ? " em " + dataBR(new Date(V.meu.conviteResgatadoEm).toISOString()) : ""}.
                A figurinha do convite já está no seu álbum.</p></div>`
-          : `<div class="cartao"><h2>🎟️ Recebeu um código de convite?</h2>
+          : `<div class="cartao"><h2>${icone("confirmation_number")} Recebeu um código de convite?</h2>
                <p class="sub">Digite o código do amigo que te convidou para
                  resgatar sua figurinha (uma vez só).</p>
                <input class="campo" id="v28-convite-manual" maxlength="12"
@@ -2987,15 +3112,15 @@
             registrarHistorico("convite",
               "Resgatou a figurinha do desafio dos amigos (+30 pontos)");
             await salvarMeu();
-            toast("🃏 Figurinha do desafio dos amigos resgatada! +30 pontos");
-          } else toast("Você já resgatou essa figurinha. 🃏");
+            toast("Figurinha do desafio dos amigos resgatada! +30 pontos");
+          } else toast("Você já resgatou essa figurinha.");
           telaAmigos();
         } else if (acao === "convite-manual") {
           const codigo = normalizarCodigoConvite(
             tela.querySelector("#v28-convite-manual").value);
           if (!codigo) { toast("Digite o código do convite."); return; }
           if (codigo === normalizarCodigoConvite(V.meu.codigoConviteAmigo)) {
-            toast("Esse é o seu próprio código. Peça o código de um amigo. 😉");
+            toast("Esse é o seu próprio código. Peça o código de um amigo.");
             return;
           }
           LS.set("v28ConvitePendente", codigo);
@@ -3050,7 +3175,7 @@
   function htmlRankingRegioesHome() {
     const { mes, itens } = rankingDoMes();
     if (!itens.length) return "";
-    return `<div class="cartao"><h2>🏅 Ranking das regiões (${esc(mes)})</h2>`
+    return `<div class="cartao"><h2>${icone("workspace_premium")} Ranking das regiões (${esc(mes)})</h2>`
       + itens.slice(0, 3).map((r, i) =>
           `<div class="v27-item"><span class="pos" style="font-weight:900;color:var(--verde);min-width:34px;text-align:center">${i + 1}º</span>
              <div class="cresce"><strong>${esc(r.regiaoNome)}${r.regiaoId === regiaoId() ? " (sua região)" : ""}</strong>
@@ -3068,7 +3193,7 @@
     const pontosMinha = rankingPontos()
       .reduce((s, u) => s + (u.pontos || 0), 0);
     const minhaPublicada = itens.find(r => r.regiaoId === regiaoId());
-    abrirTela("ranking", cabecalho("🏅 Ranking das regiões",
+    abrirTela("ranking", cabecalho(icone("workspace_premium") + "Ranking das regiões",
         "Presenças por região no mês de " + mes)
       + `<div class="cartao"><h2>Regiões no mês (${esc(mes)})</h2>
            <p class="sub">Cada líder publica o total de presenças da sua região
@@ -3083,7 +3208,7 @@
                  <strong>${r.total}</strong></div>`).join("") + `</div>`
           : `<p class="sub">Nenhuma região publicou o total deste mês ainda.</p>`)
       + `</div>`
-      + `<div class="cartao"><h2>📍 ${esc(regiaoNome())} agora</h2>
+      + `<div class="cartao"><h2>${icone("location_on")} ${esc(regiaoNome())} agora</h2>
            <p class="sub">Presenças neste mês: <strong>${totalMinha}</strong>
              • pontos somados da galera: <strong>${pontosMinha}</strong>
              ${minhaPublicada
@@ -3091,12 +3216,13 @@
                : "• ainda não publicado neste mês"}</p>`
       + (ehAdmin()
           ? `<button class="btn" data-v28="ranking-publicar">
-               📣 Publicar total do mês da minha região (${totalMinha} presenças)</button>
+               ${icone("campaign")} Publicar total do mês da minha região (${totalMinha} presenças)</button>
              <p class="sub">Só líder/ADM publica. Publicar de novo atualiza o total.</p>`
           : `<p class="sub">O líder/ADM publica o total da região no ranking.</p>`)
       + `</div>`);
     const btn = tela.querySelector('[data-v28="ranking-publicar"]');
     if (btn) btn.onclick = async () => {
+      if (!ehAdmin()) { toast("Só líder/ADM publica o total da região."); return; }
       const doc = {
         regiaoId: regiaoId(), regiaoNome: regiaoNome(), mes: mesAtualISO(),
         presencas: totalMinha, total: totalMinha, jovens: totalJovensRegiao(), pontos: pontosMinha,
@@ -3108,7 +3234,7 @@
           .filter(r => r.regiaoId !== regiaoId()).concat([doc]);
         V.rankingEm = Date.now();
         guardarCacheLocal();
-        toast("🏅 Total do mês publicado no ranking das regiões!");
+        toast("Total do mês publicado no ranking das regiões!");
         telaRankingRegioes();
       } catch (e) {
         toast(navigator.onLine
@@ -3136,7 +3262,7 @@
     } else {
       ctx.fillStyle = "rgba(255,255,255,.16)";
       ctx.fillRect(x, y, w, h);
-      textoCentrado(ctx, "📸", 540, 470, "220px system-ui,sans-serif", "#ffffff");
+      desenharIconeCanvas(ctx, "photo_camera", 540, 470, 220, "#ffffff");
       textoCentrado(ctx, "Sua foto da torcida aqui", 540, 640,
         "800 52px system-ui,sans-serif", "#ffffff", 860);
     }
@@ -3155,7 +3281,8 @@
       ctx.strokeStyle = "#ffd54d"; ctx.lineWidth = 8;
       ctx.beginPath(); ctx.arc(168, 168, 86, 0, Math.PI * 2); ctx.stroke();
     }
-    textoCentrado(ctx, "📣 TORCIDA", 540, 1078,
+    desenharIconeCanvas(ctx, "campaign", 392, 1078, 56, "#ffd54d");
+    textoCentrado(ctx, "TORCIDA", 566, 1078,
       "900 46px system-ui,sans-serif", "#ffd54d", 960);
     textoCentrado(ctx, (nomeTime || "Meu time").toUpperCase(), 540, 1168,
       "900 84px system-ui,sans-serif", "#ffffff", 960);
@@ -3171,17 +3298,17 @@
       if (arquivo && navigator.share
           && (!navigator.canShare || navigator.canShare({ files: [arquivo] }))) {
         await navigator.share({ title: "Foto da torcida — Esportes FJU",
-          text: texto || "Minha foto da torcida no Esportes FJU! 📣",
+          text: texto || "Minha foto da torcida no Esportes FJU!",
           files: [arquivo] });
         return true;
       }
     } catch (e) { if (e && e.name === "AbortError") return true; }
     baixarCanvas(canvas, nomeArquivo);
-    toast("Compartilhar direto não deu neste aparelho: baixei a foto para você enviar. 📸");
+    toast("Compartilhar direto não deu neste aparelho: baixei a foto para você enviar.");
     return false;
   }
   function htmlFotoTorcida() {
-    return `<div class="cartao"><h2>📸 Foto da torcida com moldura</h2>
+    return `<div class="cartao"><h2>${icone("photo_camera")} Foto da torcida com moldura</h2>
       <p class="sub">Escolha sua foto, escreva o nome do seu time e baixe ou
         compartilhe com a moldura do Esportes FJU. A foto
         <strong>não sobe</strong> para a central: fica só no seu aparelho.</p>
@@ -3193,9 +3320,9 @@
         value="${esc(LS.get("v28TimeTorcida", ""))}">
       <div id="v28-torcida-previa"></div>
       <div class="v27-linha-acoes">
-        <button class="btn pequeno claro" data-v28-torcida="gerar">🖼️ Gerar moldura</button>
-        <button class="btn pequeno claro" data-v28-torcida="baixar">⬇️ Baixar foto</button>
-        <button class="btn pequeno claro" data-v28-torcida="compartilhar">📤 Compartilhar</button>
+        <button class="btn pequeno claro" data-v28-torcida="gerar">${icone("image")} Gerar moldura</button>
+        <button class="btn pequeno claro" data-v28-torcida="baixar">${icone("download")} Baixar foto</button>
+        <button class="btn pequeno claro" data-v28-torcida="compartilhar">${icone("share")} Compartilhar</button>
       </div></div>`;
   }
   function ligarFotoTorcida(raiz) {
@@ -3235,7 +3362,7 @@
         URL.revokeObjectURL(url);
         fotoImg = img; registrou = false;
         gerar();
-        toast("Foto na moldura! Confira e baixe ou compartilhe. 📸");
+        toast("Foto na moldura! Confira e baixe ou compartilhe.");
       };
       img.onerror = () => { URL.revokeObjectURL(url); toast("Não consegui ler essa foto."); };
       img.src = url;
@@ -3246,16 +3373,16 @@
         const canvas = gerar();
         if (b.dataset.v28Torcida === "gerar") {
           registrarSeFoto();
-          toast(fotoImg ? "Moldura gerada! 📸" : "Escolha sua foto para completar a moldura. 📸");
+          toast(fotoImg ? "Moldura gerada!" : "Escolha sua foto para completar a moldura.");
         } else if (b.dataset.v28Torcida === "baixar") {
           registrarSeFoto();
           baixarCanvas(canvas, "foto-torcida-fju.png");
-          toast("Foto da torcida baixada! 📸");
+          toast("Foto da torcida baixada!");
         } else if (b.dataset.v28Torcida === "compartilhar") {
           registrarSeFoto();
           await compartilharCanvas(canvas, "foto-torcida-fju.png",
             "Torcendo pelo " + (timeInput.value.trim() || "meu time")
-            + " no Esportes FJU! 📣");
+            + " no Esportes FJU!");
         }
       };
     });
@@ -3263,10 +3390,10 @@
   async function telaFotoTorcida() {
     abrirTela("torcida", carregandoHtml("Foto da torcida"));
     await carregar();
-    abrirTela("torcida", cabecalho("📸 Foto da torcida",
+    abrirTela("torcida", cabecalho(icone("photo_camera") + "Foto da torcida",
         "Sua foto com a moldura do Esportes FJU")
       + htmlFotoTorcida()
-      + `<div class="cartao"><h2>🃏 Quer mais?</h2>
+      + `<div class="cartao"><h2>${icone("style")} Quer mais?</h2>
            <p class="sub">No álbum tem sua carta do jogador e as figurinhas
              para baixar e compartilhar também.</p>
            <button class="btn claro" data-v27-ir="album">Abrir meu álbum</button></div>`);
@@ -3301,27 +3428,27 @@
     const c = contagensTreino(treino.id);
     return `<div class="v28-treino">
       <div class="v27-item">${caixaData(treino.data)}
-        <div class="cresce"><strong>🏃 ${esc(treino.titulo || "Treino")}</strong>
+        <div class="cresce"><strong>${icone("sprint")} ${esc(treino.titulo || "Treino")}</strong>
           <div class="mini">${esc([treino.modalidade, treino.hora, treino.local]
             .filter(Boolean).join(" • "))}</div>
           <div class="mini">Você vai? <strong>${c.sim} sim</strong> • ${c.nao} não</div>
         </div></div>
       <div class="v28-sim-nao">
         <button type="button" class="v28-btn-sim ${minha === "sim" ? "sel" : ""}"
-          data-v28-treino="${esc(treino.id)}:sim">✅ Sim, eu vou (${c.sim})</button>
+          data-v28-treino="${esc(treino.id)}:sim">${icone("check_circle")} Sim, eu vou (${c.sim})</button>
         <button type="button" class="v28-btn-nao ${minha === "nao" ? "sel" : ""}"
-          data-v28-treino="${esc(treino.id)}:nao">❌ Não vou (${c.nao})</button>
+          data-v28-treino="${esc(treino.id)}:nao">${icone("cancel")} Não vou (${c.nao})</button>
       </div>
-      ${minha ? `<p class="sub">Sua resposta: <strong>${minha === "sim" ? "Sim ✅" : "Não ❌"}</strong>
+      ${minha ? `<p class="sub">Sua resposta: <strong>${minha === "sim" ? "Sim " + icone("check_circle") : "Não " + icone("cancel")}</strong>
         — toque no outro botão para trocar.</p>` : ""}
       ${ehAdmin() && c.nomesSim.length
-        ? `<p class="sub">✅ Confirmados (só líder/ADM vê): ${esc(c.nomesSim.join(", "))}</p>` : ""}
+        ? `<p class="sub">${icone("check_circle")} Confirmados (só líder/ADM vê): ${esc(c.nomesSim.join(", "))}</p>` : ""}
     </div>`;
   }
   function htmlLembreteTreinoHome() {
     const treinos = proximosTreinos();
     if (!treinos.length) return "";
-    return `<div class="cartao"><h2>⏰ Lembrete de treino</h2>`
+    return `<div class="cartao"><h2>${icone("alarm")} Lembrete de treino</h2>`
       + htmlLembreteTreino(treinos[0])
       + (treinos.length > 1
           ? `<button type="button" class="btn claro" data-v27-ir="eventos">
@@ -3343,8 +3470,8 @@
         }
         const salvou = await salvarMeu();
         toast(resposta === "sim"
-          ? "✅ Beleza! Você confirmou que vai ao treino."
-          : "Resposta registrada. Na próxima você vai! 💪");
+          ? "Beleza! Você confirmou que vai ao treino."
+          : "Resposta registrada. Na próxima você vai!");
         if (!salvou && !navigator.onLine) {
           toast("Sem internet: resposta guardada neste aparelho.");
         }
@@ -3358,13 +3485,13 @@
     const itens = [];
     const juntar = (ts, icone, texto) => itens.push({ ts: ts || 0, icone, texto });
     for (const h of V.meu.historico || []) {
-      juntar(h.ts, { convite: "👥", treino: "🏃", torcida: "📸",
-        pontos: "⭐", presenca: "✅" }[h.tipo] || "•", h.texto);
+      juntar(h.ts, { convite: icone("group"), treino: icone("sprint"), torcida: icone("photo_camera"),
+        pontos: icone("star"), presenca: icone("check_circle") }[h.tipo] || icone("history"), h.texto);
     }
     const minhaPresenca = Object.values(V.estado.presencas || {})
       .find(p => norm(p.nome) === norm(meuNome()));
     for (const dia of (minhaPresenca && minhaPresenca.dias) || []) {
-      juntar(Date.parse(dia + "T12:00:00"), "✅",
+      juntar(Date.parse(dia + "T12:00:00"), icone("check_circle"),
         "Presença registrada em " + dataBR(dia));
     }
     const porId = {};
@@ -3372,7 +3499,7 @@
         V.estado.amistosos || [])) porId[ev.id] = ev;
     for (const idEv of V.meu.queroIr || []) {
       const ev = porId[idEv];
-      if (ev) juntar(Date.parse((ev.data || hojeISO()) + "T12:00:00"), "📅",
+      if (ev) juntar(Date.parse((ev.data || hojeISO()) + "T12:00:00"), icone("calendar_month"),
         "Marcou “Quero ir”: " + (ev.titulo || "Amistoso contra " + (ev.regiaoAdversaria || "outra região"))
         + " (" + dataBR(ev.data) + ")");
     }
@@ -3380,39 +3507,39 @@
       const treino = porId[treinoId];
       if (treino && !(V.meu.historico || []).some(h => h.tipo === "treino"
           && h.texto.includes(dataBR(treino.data)))) {
-        juntar(Date.parse((treino.data || hojeISO()) + "T12:00:00"), "🏃",
+        juntar(Date.parse((treino.data || hojeISO()) + "T12:00:00"), icone("sprint"),
           "Lembrete de treino (" + (treino.titulo || "Treino") + ", "
-          + dataBR(treino.data) + "): respondeu " + (resposta === "sim" ? "Sim ✅" : "Não ❌"));
+          + dataBR(treino.data) + "): respondeu " + (resposta === "sim" ? "Sim" : "Não"));
       }
     }
     if (V.meu.convidadoPor && !V.meu.conviteResgatadoEm) {
-      juntar(0, "👥", "Entrou pelo convite de um amigo (código " + V.meu.convidadoPor + ")");
+      juntar(0, icone("group"), "Entrou pelo convite de um amigo (código " + V.meu.convidadoPor + ")");
     }
     const amigos = amigosQueEntraram();
     if (amigos.length) {
-      juntar(0, "🎉", amigos.length + " amigo(s) entraram pelo seu convite: "
+      juntar(0, icone("celebration"), amigos.length + " amigo(s) entraram pelo seu convite: "
         + amigos.map(u => u.dados.nome || "Sem nome").join(", "));
     }
-    if (V.meu.quizSemana) juntar(0, "🧠", "Quiz bíblico da semana " + V.meu.quizSemana
-      + (V.meu.quizAcertou ? " — acertou! ✅" : " — participou"));
-    if (V.meu.quemSemana) juntar(0, "🕵️", "Quem sou eu? da semana " + V.meu.quemSemana
-      + (V.meu.quemAcertou ? " — acertou! ✅" : " — participou"));
-    if (V.meu.desafioSemana) juntar(0, "🔥", "Desafio da semana " + V.meu.desafioSemana + " concluído");
-    if (V.meu.missaoSemana) juntar(0, "🕶️", "Missão secreta da semana " + V.meu.missaoSemana + " cumprida");
+    if (V.meu.quizSemana) juntar(0, icone("psychology"), "Quiz bíblico da semana " + V.meu.quizSemana
+      + (V.meu.quizAcertou ? " — acertou!" : " — participou"));
+    if (V.meu.quemSemana) juntar(0, icone("person_search"), "Quem sou eu? da semana " + V.meu.quemSemana
+      + (V.meu.quemAcertou ? " — acertou!" : " — participou"));
+    if (V.meu.desafioSemana) juntar(0, icone("local_fire_department"), "Desafio da semana " + V.meu.desafioSemana + " concluído");
+    if (V.meu.missaoSemana) juntar(0, icone("visibility_off"), "Missão secreta da semana " + V.meu.missaoSemana + " cumprida");
     if (V.meu.votoEnquete >= 0 && V.estado.enquete
         && (V.estado.enquete.opcoes || [])[V.meu.votoEnquete]) {
-      juntar(0, "🗳️", "Votou na enquete: " + V.estado.enquete.opcoes[V.meu.votoEnquete]);
+      juntar(0, icone("how_to_vote"), "Votou na enquete: " + V.estado.enquete.opcoes[V.meu.votoEnquete]);
     }
-    if (V.meu.palpite) juntar(0, "🔮", "Palpite do campeão: " + V.meu.palpite);
-    if (V.meu.torcida) juntar(0, "📣", V.meu.torcida + " toque(s) de torcida");
-    if (V.meu.avaliacao) juntar(0, "⭐", "Avaliou o evento com " + V.meu.avaliacao + " estrela(s)");
-    if (V.meu.espera) juntar(V.meu.espera.ts, "⏳",
+    if (V.meu.palpite) juntar(0, icone("auto_awesome"), "Palpite do campeão: " + V.meu.palpite);
+    if (V.meu.torcida) juntar(0, icone("campaign"), V.meu.torcida + " toque(s) de torcida");
+    if (V.meu.avaliacao) juntar(0, icone("star"), "Avaliou o evento com " + V.meu.avaliacao + " estrela(s)");
+    if (V.meu.espera) juntar(V.meu.espera.ts, icone("hourglass_top"),
       "Entrou na lista de espera de " + V.meu.espera.modalidade);
     for (const codigo of V.meu.figurinhas || []) {
-      juntar(0, "🃏", "Figurinha no álbum: " + tituloFigurinha(codigo));
+      juntar(0, icone("style"), "Figurinha no álbum: " + tituloFigurinha(codigo));
     }
     for (const medalha of V.meu.medalhas || []) {
-      juntar(0, "🎖️", "Medalha conquistada: " + medalha);
+      juntar(0, icone("military_tech"), "Medalha conquistada: " + medalha);
     }
     return itens.sort((a, b) => (b.ts || 0) - (a.ts || 0));
   }
@@ -3423,7 +3550,7 @@
     const itens = itensHistorico();
     const minhaPresenca = Object.values(V.estado.presencas || {})
       .find(p => norm(p.nome) === norm(meuNome()));
-    abrirTela("historico", cabecalho("🕘 Meu histórico",
+    abrirTela("historico", cabecalho(icone("history") + "Meu histórico",
         "Tudo que você já fez no Esportes FJU")
       + `<div class="cartao"><h2>${esc(meuNome())}</h2>
            <p class="sub">${esc(regiaoNome())} •
@@ -3437,11 +3564,11 @@
              <div><strong>${Object.keys(V.meu.treinoRespostas || {}).length}</strong><span>treinos respondidos</span></div>
            </div>
            <div class="v27-linha-acoes">
-             <button class="btn pequeno claro" data-v27-ir="perfil">⭐ Meu perfil</button>
-             <button class="btn pequeno claro" data-v27-ir="album">🃏 Meu álbum</button>
-             <button class="btn pequeno claro" data-v27-ir="amigos">👥 Desafio dos amigos</button>
+             <button class="btn pequeno claro" data-v27-ir="perfil">${icone("star")} Meu perfil</button>
+             <button class="btn pequeno claro" data-v27-ir="album">${icone("style")} Meu álbum</button>
+             <button class="btn pequeno claro" data-v27-ir="amigos">${icone("group")} Desafio dos amigos</button>
            </div></div>`
-      + `<div class="cartao"><h2>🕘 Linha do tempo</h2>`
+      + `<div class="cartao"><h2>${icone("history")} Linha do tempo</h2>`
       + (itens.length
           ? itens.map(item => `<div class="v27-item">
               <span class="v28-historico-icone">${item.icone}</span>
@@ -3458,7 +3585,7 @@
   function htmlOfflineCard() {
     const cache = lerCacheLocal();
     const online = navigator.onLine;
-    return `<div class="cartao"><h2>${online ? "🌐 Você está online" : "📴 Você está sem internet"}</h2>
+    return `<div class="cartao"><h2>${online ? icone("language") + " Você está online" : icone("wifi_off") + " Você está sem internet"}</h2>
       <p class="sub">${online
         ? "Tudo sincronizado com a central."
         : "Mostrando os dados guardados neste aparelho. O que você fizer fica guardado e sobe quando a internet voltar."}
@@ -3478,11 +3605,11 @@
       document.body.appendChild(banner);
     }
     if (!navigator.onLine) {
-      banner.textContent = "📴 Sem internet — mostrando os dados guardados neste aparelho";
+      banner.innerHTML = icone("wifi_off") + " Sem internet — mostrando os dados guardados neste aparelho";
       banner.className = "v28-offline-banner visivel";
       document.documentElement.classList.add("v28-sem-internet");
     } else if (voltouAgora) {
-      banner.textContent = "✅ Internet voltou — sincronizando…";
+      banner.innerHTML = icone("check_circle") + " Internet voltou — sincronizando…";
       banner.className = "v28-offline-banner visivel voltou";
       /* mantém o espaço reservado enquanto o aviso está visível,
          para não cobrir o topo/logo */
@@ -3500,7 +3627,7 @@
   async function sincronizarPendente() {
     if (!navigator.onLine || !V.meu || !uid()) return;
     if (!LS.get("v28MeuPendente", null)) return;
-    if (await salvarMeu()) toast("✅ Suas alterações guardadas subiram para a central.");
+    if (await salvarMeu()) toast("Suas alterações guardadas subiram para a central.");
   }
   function iniciarOffline() {
     aplicarBannerOffline(false);
@@ -3571,13 +3698,13 @@
             return `<div class="v27-confronto">
               <div class="linha ${p.vencedor && p.vencedor === p.a ? "venceu" : ""}">
                 <span>${esc(a)}${p.repescagem ? "" : ""}</span>
-                <span>${p.vencedor === p.a ? "✅ venceu" : ""}${placar}</span></div>
+                <span>${p.vencedor === p.a ? icone("check_circle") + " venceu" : ""}${placar}</span></div>
               <div class="linha ${p.vencedor && p.b && p.vencedor === p.b ? "venceu" : ""}">
                 <span>${esc(b)}${p.repescagem ? " (repescagem)" : ""}</span>
-                <span>${p.b && p.vencedor === p.b ? "✅ venceu" : ""}</span></div>
+                <span>${p.b && p.vencedor === p.b ? icone("check_circle") + " venceu" : ""}</span></div>
             </div>`;
           }).join("")).join("")
-        + (campeao ? `<div class="v27-campeaobox"><div style="font-size:44px">🏆</div>
+        + (campeao ? `<div class="v27-campeaobox"><div style="font-size:44px">${icone("emoji_events")}</div>
             <strong style="font-size:22px">CAMPEÃO: ${esc(campeao.toUpperCase())}</strong>
             <div>${esc(chave.modalidade)} ${esc(rotuloGenero(chave.genero))}</div></div>` : "");
     }).join("");
@@ -3591,19 +3718,20 @@
         for (const p of rodada.partidas) {
           const placar = (p.placarA !== undefined && p.placarA !== null && p.placarA !== "")
             ? "  (" + p.placarA + " x " + p.placarB + ")" : "";
-          const vencedor = p.vencedor ? "  → venceu: " + nomeTimeTorneio(torneio, p.vencedor) : "";
+          const vencedor = p.vencedor ? "  — venceu: " + nomeTimeTorneio(torneio, p.vencedor) : "";
           linhas.push({ texto: nomeTimeTorneio(torneio, p.a) + "  x  "
             + (p.b ? nomeTimeTorneio(torneio, p.b) : "folga") + placar + vencedor });
         }
       }
-      if (chave.campeao) linhas.push({ texto: "🏆 CAMPEÃO: " + nomeTimeTorneio(torneio, chave.campeao), titulo: true });
+      if (chave.campeao) linhas.push({ texto: "CAMPEÃO: " + nomeTimeTorneio(torneio, chave.campeao), titulo: true });
     }
     const altura = 240 + Math.max(1, linhas.length) * 52 + 60;
     const c = document.createElement("canvas");
     c.width = 1080; c.height = altura;
     const ctx = c.getContext("2d");
     fundoGradiente(ctx, 1080, altura, ["#07502a", "#0b6b34", "#2e9e5b"]);
-    textoCentrado(ctx, "🏆 CHAVEAMENTO DO TORNEIO", 540, 84, "900 52px system-ui,sans-serif", "#ffffff", 1000);
+    desenharIconeCanvas(ctx, "emoji_events", 148, 84, 62, "#ffd54d");
+    textoCentrado(ctx, "CHAVEAMENTO DO TORNEIO", 572, 84, "900 52px system-ui,sans-serif", "#ffffff", 880);
     textoCentrado(ctx, "Esportes FJU" + (torneio.regiaoNome ? " — " + torneio.regiaoNome : ""),
       540, 148, "600 36px system-ui,sans-serif", "#d9f5e3", 1000);
     let y = 230;
@@ -3625,9 +3753,9 @@
     const meuTorneioLocal = typeof estadoTorneio === "function" ? estadoTorneio() : null;
     const temLocal = !!(meuTorneioLocal && ((meuTorneioLocal.times || []).length
       || Object.keys(meuTorneioLocal.chaves || {}).length));
-    abrirTela("torneio", cabecalho("🏆 Torneio ao vivo",
+    abrirTela("torneio", cabecalho(icone("emoji_events") + "Torneio ao vivo",
         "Todas as regiões acompanham — atualiza sozinho a cada 90 segundos", "AO VIVO")
-      + `<div class="cartao"><h2>📺 Acompanhar o torneio</h2>
+      + `<div class="cartao"><h2>${icone("live_tv")} Acompanhar o torneio</h2>
            ${(V.torneios || []).length > 1 ? `<label class="rotulo">Torneio de qual região/organizador?</label>
              <select class="campo" id="v27-torneio-sel">${V.torneios.map(t =>
                `<option value="${esc(t.uid)}" ${torneio && t.uid === torneio.uid ? "selected" : ""}>
@@ -3639,14 +3767,14 @@
              : "Nenhum torneio público no momento."}</p>
            <div id="v27-chaveamento">${htmlChaveamento(torneio)}</div>
            <div class="v27-linha-acoes">
-             <button class="btn pequeno claro" data-v27="torneio-atualizar">🔄 Atualizar agora</button>
-             ${torneio ? `<button class="btn pequeno claro" data-v27="chave-imagem">🖼️ Chaveamento como imagem</button>
-             <button class="btn pequeno claro" data-v27="sorteio">🎲 Sorteio ao vivo</button>
-             <button class="btn pequeno claro" data-v27="telao">📺 Modo telão</button>` : ""}
+             <button class="btn pequeno claro" data-v27="torneio-atualizar">${icone("refresh")} Atualizar agora</button>
+             ${torneio ? `<button class="btn pequeno claro" data-v27="chave-imagem">${icone("image")} Chaveamento como imagem</button>
+             <button class="btn pequeno claro" data-v27="sorteio">${icone("casino")} Sorteio ao vivo</button>
+             <button class="btn pequeno claro" data-v27="telao">${icone("live_tv")} Modo telão</button>` : ""}
            </div>
            <div id="v27-chave-previa"></div>
          </div>`
-      + (temLocal ? `<div class="cartao"><h2>📡 Publicar meu torneio</h2>
+      + (temLocal ? `<div class="cartao"><h2>${icone("cell_tower")} Publicar meu torneio</h2>
            <p class="sub">Você tem um torneio neste aparelho. Publique o espelho público
              (sem contatos) para todas as regiões acompanharem ao vivo.</p>
            <button class="btn" data-v27="torneio-publicar">Publicar/atualizar torneio público</button></div>` : ""));
@@ -3670,7 +3798,7 @@
         canvas.className = "v27-canvas-previa";
         previa.appendChild(canvas);
         baixarCanvas(canvas, "chaveamento-torneio.png");
-        toast("Imagem do chaveamento gerada — compartilhe no WhatsApp/status! 🖼️");
+        toast("Imagem do chaveamento gerada — compartilhe no WhatsApp/status!");
       },
       "sorteio": () => telaSorteio(torneio),
       "telao": () => abrirTelao(torneio),
@@ -3683,7 +3811,7 @@
             expireAt: expiraEm(30),
           });
           V.torneioSel = uid();
-          toast("Torneio publicado para todas as regiões acompanharem! 📡");
+          toast("Torneio publicado para todas as regiões acompanharem!");
           telaTorneioVivo(true);
         } catch (e) { toast("Não consegui publicar agora. Confira a internet."); }
       },
@@ -3701,14 +3829,14 @@
           b: p.b ? nomeTimeTorneio(torneio, p.b) : "folga (avança direto)" });
       }
     }
-    abrirTela("sorteio", cabecalho("🎲 Sorteio ao vivo",
+    abrirTela("sorteio", cabecalho(icone("casino") + "Sorteio ao vivo",
         "Revelando os confrontos da primeira rodada", "AO VIVO")
       + `<div class="cartao" style="text-align:center">
            <p class="sub" id="v27-sorteio-info">${confrontos.length
              ? confrontos.length + " confronto(s) para revelar" : "Nenhum confronto sorteado ainda."}</p>
-           <div class="v27-sorteio-nome" id="v27-sorteio-nome">🎲</div>
+           <div class="v27-sorteio-nome" id="v27-sorteio-nome">${icone("casino")}</div>
            <div id="v27-sorteio-lista"></div>
-           ${confrontos.length ? `<button class="btn" data-v27="sortear">🎲 Revelar próximo confronto</button>` : ""}
+           ${confrontos.length ? `<button class="btn" data-v27="sortear">${icone("casino")} Revelar próximo confronto</button>` : ""}
            <button class="btn branco" data-v27="voltar-torneio">Voltar ao torneio ao vivo</button>
          </div>`);
     let indice = 0;
@@ -3733,10 +3861,10 @@
               `<div class="v27-confronto"><div class="linha"><span>${esc(c.a)}</span><span>x</span><span>${esc(c.b)}</span></div>
                  <div class="mini" style="color:var(--cinza)">${esc(c.modalidade)}</div></div>`;
             tela.querySelector("#v27-sorteio-info").textContent =
-              indice >= confrontos.length ? "Sorteio revelado! Boa sorte a todos! 🏆"
+              indice >= confrontos.length ? "Sorteio revelado! Boa sorte a todos!"
                 : "Faltam " + (confrontos.length - indice) + " confronto(s)";
             botao.disabled = indice >= confrontos.length;
-            botao.textContent = indice >= confrontos.length ? "🎲 Sorteio completo" : "🎲 Revelar próximo confronto";
+            botao.innerHTML = icone("casino") + (indice >= confrontos.length ? " Sorteio completo" : " Revelar próximo confronto");
           }
         }, 90);
         V.timers.push(girar);
@@ -3750,8 +3878,8 @@
     const caixa = document.createElement("div");
     caixa.id = "v27-telao";
     const desenhar = t => {
-      caixa.innerHTML = `<button type="button" class="fechar" id="v27-telao-fechar">✕ Sair do telão</button>
-        <h1>🏆 Esportes FJU — Torneio ao vivo</h1>
+      caixa.innerHTML = `<button type="button" class="fechar" id="v27-telao-fechar">${icone("close")} Sair do telão</button>
+        <h1>${icone("emoji_events")} Esportes FJU — Torneio ao vivo</h1>
         <p class="sub">${esc(t.regiaoNome || "")} • atualizado ${esc(new Date(t.atualizadoEm).toLocaleTimeString("pt-BR"))}</p>`
         + htmlChaveamento(t);
       caixa.querySelector("#v27-telao-fechar").onclick = fechar;
@@ -3777,6 +3905,7 @@
 
   /* ---------------- área do líder/ADM ---------------- */
   async function exportarContatos(formato) {
+    if (!ehAdmin()) { toast("Só líder/ADM pode exportar contatos."); return; }
     const modalidadeFiltro = tela.querySelector("#v27-export-modalidade").value;
     const times = await dbList(`regioes/${regiaoId()}/times`).catch(() => []);
     const contatos = [];
@@ -3811,13 +3940,13 @@
       ].filter(Boolean).join("\r\n")).join("\r\n");
       baixarArquivo("contatos-fju.vcf", vcards, "text/vcard;charset=utf-8");
     }
-    toast(contatos.length + " contato(s) exportados! 📇");
+    toast(contatos.length + " contato(s) exportados!");
   }
   async function telaAdminV27() {
-    abrirTela("admin", carregandoHtml("Área do líder"));
+    abrirTela("admin", carregandoHtml("Organizar as Novidades"));
     await carregar(); await carregarUsuarios().catch(() => {});
     if (!ehAdmin()) {
-      abrirTela("admin", cabecalho("🛠️ Área do líder", "Só líder/ADM/dono")
+      abrirTela("admin", cabecalho(icone("admin_panel_settings") + "Organizar as Novidades", "Só líder/ADM/dono")
         + `<div class="cartao"><p class="sub">Entre como líder ou ADM (engrenagem ADM no topo)
              para usar esta área.</p></div>`);
       return;
@@ -3828,27 +3957,27 @@
     const pendentesMural = (V.usuarios || []).filter(u => u.dados.muralPendente).length;
     const pendentesEspera = (V.usuarios || []).filter(u => u.dados.espera).length;
     const codigos = Object.entries(V.estado.medalhasCodigos || {});
-    abrirTela("admin", cabecalho("🛠️ Área do líder",
-        "Configurações das novidades da região", "ADM")
-      + `<div class="cartao"><h2>📌 Resumo rápido</h2>
-           <p class="sub">⭐ Satisfação: ${avaliacoes.length
+    abrirTela("admin", cabecalho(icone("admin_panel_settings") + "Organizar as Novidades",
+        "Configurações das novidades da região — só líder/ADM/dono", "ADM")
+      + `<div class="cartao"><h2>${icone("keep")} Resumo rápido</h2>
+           <p class="sub">${icone("star")} Satisfação: ${avaliacoes.length
              ? media.toFixed(1).replace(".", ",") + " de 5 (" + avaliacoes.length + " avaliação(ões))"
              : "sem avaliações ainda"}<br>
-             💬 Recados aguardando aprovação: ${pendentesMural} (veja no Mural)<br>
-             ⏳ Pedidos de lista de espera: ${pendentesEspera} (veja em Eventos)<br>
-             👥 Pessoas nas Novidades: ${(V.usuarios || []).length}</p>
+             ${icone("chat_bubble")} Recados aguardando aprovação: ${pendentesMural} (veja no Mural)<br>
+             ${icone("hourglass_top")} Pedidos de lista de espera: ${pendentesEspera} (veja em Eventos)<br>
+             ${icone("group")} Pessoas nas Novidades: ${(V.usuarios || []).length}</p>
            <div class="v27-linha-acoes">
              <button class="btn pequeno claro" data-v27-ir="mural">Mural/aprovações</button>
              <button class="btn pequeno claro" data-v27-ir="presenca">Presença</button>
              <button class="btn pequeno claro" data-v27-ir="eventos">Eventos/espera</button>
            </div></div>`
-      + `<div class="cartao"><h2>📖 Versículo do dia (automático) e roleta</h2>
+      + `<div class="cartao"><h2>${icone("menu_book")} Versículo do dia (automático) e roleta</h2>
            <p class="sub">O versículo do dia muda sozinho pela data, girando
              entre os versículos da região (com lista embutida de reserva).
              Hoje: “${esc(versiculoDoDia().texto)}” (${esc(versiculoDoDia().ref || "")}).
              Roleta com ${(V.estado.versiculos || []).length} versículo(s) da região.</p>
            <button class="btn claro" data-v27="versiculo">Editar versículos da região</button></div>`
-      + `<div class="cartao"><h2>🏆 Data do torneio (contagem regressiva)</h2>
+      + `<div class="cartao"><h2>${icone("emoji_events")} Data do torneio (contagem regressiva)</h2>
            <p class="sub">${V.estado.torneioData
              ? "Torneio em " + esc(new Date(V.estado.torneioData).toLocaleString("pt-BR"))
              : "Nenhuma data definida: a contagem não aparece na tela inicial."}</p>
@@ -3856,17 +3985,17 @@
              <button class="btn pequeno claro" data-v27="torneio-data">Definir data e hora</button>
              ${V.estado.torneioData ? `<button class="btn pequeno perigo" data-v27="torneio-data-remover">Remover</button>` : ""}
            </div></div>`
-      + `<div class="cartao"><h2>🎖️ Medalhas por código</h2>
+      + `<div class="cartao"><h2>${icone("military_tech")} Medalhas por código</h2>
            <p class="sub">Crie um código, entregue para quem participou e a pessoa resgata
              a medalha + pontos em Quiz e desafios.</p>`
       + (codigos.length ? codigos.map(([codigo, m]) =>
           `<div class="v27-item"><div class="cresce">
              <strong class="v27-codigo" style="font-size:18px">${esc(codigo)}</strong>
-             <div class="mini">🎖️ ${esc(m.titulo)} • ${esc(m.pontos)} pontos</div></div>
+             <div class="mini">${icone("military_tech")} ${esc(m.titulo)} • ${esc(m.pontos)} pontos</div></div>
              <button class="btn pequeno perigo" data-v27="medalha-excluir" data-id="${esc(codigo)}">Apagar</button></div>`).join("")
         : `<p class="sub">Nenhum código criado ainda.</p>`)
-      + `<button class="btn" data-v27="medalha-nova">＋ Criar código de medalha</button></div>`
-      + `<div class="cartao"><h2>📇 Exportar contatos/WhatsApps</h2>
+      + `<button class="btn" data-v27="medalha-nova">${icone("add")} Criar código de medalha</button></div>`
+      + `<div class="cartao"><h2>${icone("contacts")} Exportar contatos/WhatsApps</h2>
            <p class="sub">Baixa os contatos dos inscritos de uma modalidade (ou de todas)
              em CSV (planilha) ou vCard (agenda do celular).</p>
            <label class="rotulo">Modalidade</label>
@@ -3878,12 +4007,12 @@
              <button class="btn pequeno" data-v27="exportar-csv">Baixar CSV</button>
              <button class="btn pequeno claro" data-v27="exportar-vcard">Baixar vCard</button>
            </div></div>`
-      + `<div class="cartao"><h2>🧹 Limpeza de velhos</h2>
+      + `<div class="cartao"><h2>${icone("cleaning_services")} Limpeza de velhos</h2>
            <p class="sub">Automático (TTL da central): feedback some em 7 dias,
              erros e torneios públicos em 30 dias, fila de recados em 7 dias.<br>
              Galeria: fotos apagadas após 30 dias. Campeões: após 1 ano.
              Tabela de pontos: zera em janeiro.</p>
-           <button class="btn claro" data-v27="limpeza-velhos">🧹 Limpar velhos agora</button>
+           <button class="btn claro" data-v27="limpeza-velhos">${icone("cleaning_services")} Limpar velhos agora</button>
            <p class="sub">Apaga eventos/treinos/amistosos/resultados com mais de
              60 dias, recados do mural com mais de 90 dias e recalcula os
              totais (agregados) da região.</p></div>`);
@@ -3906,7 +4035,7 @@
         if (V.estado.versiculo && !V.estado.versiculos.length) {
           V.estado.versiculos = [V.estado.versiculo];
         }
-        if (await salvarEstado()) { toast("Versículo publicado! 📖"); telaAdminV27(); }
+        if (await salvarEstado()) { toast("Versículo publicado!"); telaAdminV27(); }
       }),
       "torneio-data": () => formV27("Data do torneio", [
         { id: "data", rotulo: "Data e hora do torneio", tipo: "datetime-local",
@@ -3914,7 +4043,7 @@
             ? new Date(V.estado.torneioData).toISOString().slice(0, 16) : "" },
       ], async v => {
         V.estado.torneioData = v.data ? new Date(v.data).toISOString() : "";
-        if (await salvarEstado()) { toast("Contagem regressiva ativada! 🏆"); telaAdminV27(); }
+        if (await salvarEstado()) { toast("Contagem regressiva ativada!"); telaAdminV27(); }
       }),
       "torneio-data-remover": async () => {
         V.estado.torneioData = "";
@@ -3928,7 +4057,7 @@
         const codigo = v.codigo.trim().toUpperCase();
         if (!codigo || !v.titulo) { toast("Escreva o código e o nome da medalha."); return; }
         V.estado.medalhasCodigos[codigo] = { titulo: v.titulo, pontos: v.pontos };
-        if (await salvarEstado()) { toast("Código " + codigo + " criado! 🎖️"); telaAdminV27(); }
+        if (await salvarEstado()) { toast("Código " + codigo + " criado!"); telaAdminV27(); }
       }),
       "medalha-excluir": codigo => confirmarExcluir("o código " + codigo, async () => {
         delete V.estado.medalhasCodigos[codigo];
@@ -3959,8 +4088,8 @@
           if (await salvarEstado()) {
             await carregarUsuarios(true).catch(() => {});
             toast(apagados
-              ? "🧹 Limpeza pronta: " + apagados + " item(ns) velho(s) apagado(s) e totais recalculados."
-              : "🧹 Nada velho para apagar. Totais recalculados.");
+              ? "Limpeza pronta: " + apagados + " item(ns) velho(s) apagado(s) e totais recalculados."
+              : "Nada velho para apagar. Totais recalculados.");
             telaAdminV27();
           }
         }),
@@ -3981,7 +4110,7 @@
     V.telaV27 = "visitante";
     S.telaAtual = "v27";
     if (typeof mostrarTopo === "function") mostrarTopo(false);
-    tela.innerHTML = `<div class="cartao"><h2>👀 Modo visitante</h2>
+    tela.innerHTML = `<div class="cartao"><h2>${icone("visibility")} Modo visitante</h2>
       <p class="sub">Carregando o que dá para ver sem login…</p></div>`;
     let regioes = [];
     try {
@@ -4010,7 +4139,7 @@
     const nomeRegiao = (regioes.find(r => r.id === id) || {}).nome
       || (cache && cache.regiaoNome) || "sua região";
     const hoje = hojeISO();
-    tela.innerHTML = cabecalho("👀 Modo visitante",
+    tela.innerHTML = cabecalho(icone("visibility") + "Modo visitante",
         "Olhando sem login — " + nomeRegiao, "VISITANTE")
       + (regioes.length > 1 ? `<div class="cartao"><label class="rotulo">Região</label>
            <select class="campo" id="v27-visitante-regiao">${regioes.map(r =>
@@ -4019,15 +4148,15 @@
       + (estado ? `<p class="sub" style="margin:0 4px 10px">Mostrando: ${esc(origem)}.
              Para se inscrever, votar e ganhar pontos, entre com o Google.</p>`
           + (versiculoDoDia(estado)
-            ? `<div class="v27-versiculo"><div style="font-size:26px">📖</div>
+            ? `<div class="v27-versiculo"><div style="font-size:26px">${icone("menu_book")}</div>
                  <p class="ref" style="margin:0 0 4px">Versículo do dia • ${dataBR(hojeISO())}</p>
                  <p class="texto">“${esc(versiculoDoDia(estado).texto)}”</p>
                  ${versiculoDoDia(estado).ref ? `<p class="ref">${esc(versiculoDoDia(estado).ref)}</p>` : ""}</div>` : "")
           + (estado.fotoDia && estado.fotoDia.img
-            ? `<div class="cartao v27-foto-dia"><h2>📸 Foto do dia</h2>
+            ? `<div class="cartao v27-foto-dia"><h2>${icone("photo_camera")} Foto do dia</h2>
                  <img src="${estado.fotoDia.img}" alt="Foto do dia">
                  ${estado.fotoDia.legenda ? `<p class="sub">${esc(estado.fotoDia.legenda)}</p>` : ""}</div>` : "")
-          + `<div class="cartao"><h2>📅 Próximos eventos</h2>`
+          + `<div class="cartao"><h2>${icone("calendar_month")} Próximos eventos</h2>`
           + ((estado.eventos || []).filter(e => e.data >= hoje).length
             ? (estado.eventos || []).filter(e => e.data >= hoje)
                 .sort((a, b) => String(a.data).localeCompare(String(b.data)))
@@ -4036,7 +4165,7 @@
                   <div class="mini">${esc([ev.modalidade, ev.hora, ev.local].filter(Boolean).join(" • "))}</div></div></div>`).join("")
             : `<p class="sub">Nenhum evento marcado ainda.</p>`)
           + `</div>`
-          + `<div class="cartao"><h2>⚽ Resultados recentes</h2>`
+          + `<div class="cartao"><h2>${icone("sports_soccer")} Resultados recentes</h2>`
           + ((estado.resultados || []).length
             ? (estado.resultados || []).slice(-3).map(r =>
                 `<div class="v27-placar"><span>${esc(r.timeA)}</span>
@@ -4044,7 +4173,7 @@
                    <span>${esc(r.timeB)}</span></div>`).join("")
             : `<p class="sub">Nenhum resultado publicado ainda.</p>`)
           + `</div>`
-        : `<div class="cartao"><h2>🔒 Conteúdo da região é para membros</h2>
+        : `<div class="cartao"><h2>${icone("lock")} Conteúdo da região é para membros</h2>
              <p class="sub">Por segurança, a central só mostra eventos, resultados e o
                versículo de ${esc(nomeRegiao)} para quem entrou com o Google e é da região.
                Neste aparelho ainda não há uma visita guardada para mostrar.</p>
