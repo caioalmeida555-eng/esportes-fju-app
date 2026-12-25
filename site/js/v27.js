@@ -1748,58 +1748,85 @@
     });
   }
   const DIAS_SEMANA = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+  /* Aceita os dois formatos já gravados: app antigo
+     {dia:"Sábado", horario:"16h"} e site {dia:6, hora:"16:00"}.
+     Ao editar, grava o formato único {id, dia:0-6, hora}. */
+  const agendaDiaNumero = item => {
+    if (!item) return -1;
+    if (typeof item.dia === "number") return item.dia;
+    const texto = String(item.dia || "").trim().toLowerCase()
+      .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    return DIAS_SEMANA.findIndex(d => texto.startsWith(
+      d.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")));
+  };
+  const agendaHora = item => (item && (item.hora || item.horario)) || "";
+  const agendaItens = () => (V.estado.agendaSemana || []).slice()
+    .sort((a, b) => agendaDiaNumero(a) - agendaDiaNumero(b)
+      || String(agendaHora(a)).localeCompare(String(agendaHora(b))));
+  /* Agenda nas Novidades: só leitura, para todo mundo (nem líder/ADM
+     edita aqui). Editar mora no Organizar, dentro da área ADM. */
   async function telaAgenda() {
     abrirTela("agenda", carregandoHtml("Agenda da semana"));
     await carregar();
     const hoje = new Date().getDay();
-    const itens = (V.estado.agendaSemana || []).slice()
-      .sort((a, b) => a.dia - b.dia || String(a.hora || "").localeCompare(String(b.hora || "")));
+    const itens = agendaItens();
     const ordem = [1, 2, 3, 4, 5, 6, 0];
     abrirTela("agenda", cabecalho(icone("calendar_month") + "Agenda da semana da FJU",
         "Dias e horários fixos da região, sempre visíveis")
       + ordem.map(dia => {
-          const doDia = itens.filter(i => Number(i.dia) === dia);
+          const doDia = itens.filter(i => agendaDiaNumero(i) === dia);
           return `<div class="cartao"><h2>${DIAS_SEMANA[dia]}${dia === hoje ? " • hoje" : ""}</h2>`
             + (doDia.length ? doDia.map(i => `<div class="v27-item">
                 <div class="cresce"><strong>${esc(i.titulo)}</strong>
-                  <div class="mini">${esc([i.hora, i.local].filter(Boolean).join(" • "))}</div></div>
-                ${ehAdmin() ? `<button class="btn pequeno claro" data-v211-agenda-editar="${esc(i.id)}">Editar</button>
-                  <button class="btn pequeno perigo" data-v211-agenda-excluir="${esc(i.id)}">Excluir</button>` : ""}
+                  <div class="mini">${esc([agendaHora(i), i.local].filter(Boolean).join(" • "))}</div></div>
               </div>`).join("")
               : `<p class="sub">Nada fixo neste dia.</p>`)
             + `</div>`;
         }).join("")
-      + (ehAdmin() ? `<button class="btn" data-v211-agenda-novo>${icone("add")} Adicionar dia/horário fixo</button>
-           <p class="sub">Só líder/ADM monta a agenda; todo mundo vê.</p>`
-          : `<p class="sub">Horários fixos da sua região. Eventos especiais ficam em Eventos e treinos.</p>`));
-    const formAgenda = item => { if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; } formV27(item ? "Editar agenda" : "Novo item da agenda", [
+      + `<p class="sub">Horários fixos da sua região. Eventos especiais ficam em Eventos e treinos.</p>`);
+  }
+  /* Editor da agenda: chamado só do Organizar (área líder/ADM). */
+  function formAgenda(item) {
+    if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; }
+    const hoje = new Date().getDay();
+    formV27(item ? "Editar agenda" : "Novo item da agenda", [
       { id: "dia", rotulo: "Dia da semana", tipo: "select",
-        opcoes: DIAS_SEMANA, valor: item ? DIAS_SEMANA[item.dia] : DIAS_SEMANA[hoje] },
-      { id: "hora", rotulo: "Hora", tipo: "time", valor: item && item.hora },
+        opcoes: DIAS_SEMANA,
+        valor: DIAS_SEMANA[item ? agendaDiaNumero(item) : hoje] },
+      { id: "hora", rotulo: "Hora", tipo: "time", valor: agendaHora(item) },
       { id: "titulo", rotulo: "O que acontece", valor: item && item.titulo,
         placeholder: "Ex.: Encontro da FJU" },
       { id: "local", rotulo: "Local", valor: item && item.local },
     ], async v => {
+      if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; }
       if (!v.titulo) { toast("Escreva o que acontece."); return; }
       const dados = { dia: DIAS_SEMANA.indexOf(v.dia), hora: v.hora,
         titulo: v.titulo, local: v.local };
       V.estado.agendaSemana = V.estado.agendaSemana || [];
-      if (item) Object.assign(item, dados);
+      if (item) { Object.assign(item, dados); delete item.horario; }
       else V.estado.agendaSemana.push(Object.assign({ id: novoId("ag") }, dados));
-      if (await salvarEstado()) { toast("Agenda salva!"); telaAgenda(); }
-    }); };
+      if (await salvarEstado()) { toast("Agenda salva!"); telaAdminV27(); }
+    });
+  }
+  function ligarAgendaAdmin() {
     const btnNovo = tela.querySelector("[data-v211-agenda-novo]");
     if (btnNovo) btnNovo.onclick = () => formAgenda(null);
     tela.querySelectorAll("[data-v211-agenda-editar]").forEach(b => {
       b.onclick = () => formAgenda((V.estado.agendaSemana || [])
-        .find(i => i.id === b.dataset.v211AgendaEditar));
+        .find(i => String(i.id) === b.dataset.v211AgendaEditar)
+        || (V.estado.agendaSemana || [])[Number(b.dataset.v211AgendaIdx)]);
     });
     tela.querySelectorAll("[data-v211-agenda-excluir]").forEach(b => {
-      b.onclick = () => { if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; } confirmarExcluir("este item da agenda", async () => {
-        V.estado.agendaSemana = (V.estado.agendaSemana || [])
-          .filter(i => i.id !== b.dataset.v211AgendaExcluir);
-        if (await salvarEstado()) telaAgenda();
-      }); };
+      b.onclick = () => {
+        if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; }
+        confirmarExcluir("este item da agenda", async () => {
+          const lista = V.estado.agendaSemana || [];
+          const alvo = lista.find(i => String(i.id) === b.dataset.v211AgendaExcluir)
+            || lista[Number(b.dataset.v211AgendaIdx)];
+          V.estado.agendaSemana = lista.filter(i => i !== alvo);
+          if (await salvarEstado()) telaAdminV27();
+        });
+      };
     });
   }
 
@@ -4206,6 +4233,19 @@
           + botoesAdminItem("amistoso-editar", "amistoso-excluir", ev.id)).join("")
         : `<p class="sub">Nenhum amistoso marcado ainda.</p>`)
       + botaoNovoAdmin("amistoso-novo", "Propor amistoso") + `</div>`
+      + `<div class="cartao"><h2>${icone("calendar_month")} Agenda da semana (editar)</h2>
+           <p class="sub">Montar a agenda é só aqui, na área do líder/ADM.
+             Para o público, ela aparece nas Novidades só para ver.</p>`
+      + (agendaItens().length ? agendaItens().map(i => {
+          const idx = (V.estado.agendaSemana || []).indexOf(i);
+          return `<div class="v27-item"><div class="cresce">
+            <strong>${esc(DIAS_SEMANA[agendaDiaNumero(i)] || i.dia)} — ${esc(i.titulo)}</strong>
+            <div class="mini">${esc([agendaHora(i), i.local].filter(Boolean).join(" • "))}</div></div>
+            <button class="btn pequeno claro" data-v211-agenda-editar="${esc(i.id || "")}" data-v211-agenda-idx="${idx}">Editar</button>
+            <button class="btn pequeno perigo" data-v211-agenda-excluir="${esc(i.id || "")}" data-v211-agenda-idx="${idx}">Excluir</button></div>`;
+        }).join("")
+        : `<p class="sub">Nenhum dia/horário fixo cadastrado ainda.</p>`)
+      + `<button class="btn" data-v211-agenda-novo>${icone("add")} Adicionar dia/horário fixo</button></div>`
       + `<div class="cartao"><h2>${icone("menu_book")} Versículo do dia (automático) e roleta</h2>
            <p class="sub">O versículo do dia muda sozinho pela data, girando
              entre os versículos da região (com lista embutida de reserva).
@@ -4252,6 +4292,7 @@
              60 dias, recados do mural com mais de 90 dias e recalcula os
              totais (agregados) da região.</p></div>`);
     ligarAtalhos(tela);
+    ligarAgendaAdmin();
     ligarQueroIr(tela, telaAdminV27);
     ligarAcoes({
       "amistoso-novo": () => formEvento("amistoso", null, true),

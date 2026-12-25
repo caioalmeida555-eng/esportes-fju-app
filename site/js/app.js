@@ -11,9 +11,9 @@ const MAX_BANNERS = 10;
 /* FONTE ÚNICA de versão/tamanho/link (v2.11): o botão de baixar do
    index.html é preenchido daqui; até o APK novo sair, o aplicativo
    anunciado continua sendo o 2.10 (3,47 MB) já publicado. */
-const VERSAO_SITE_NUM = "2.13";
+const VERSAO_SITE_NUM = "2.14";
 const VERSAO_SITE = "site-" + VERSAO_SITE_NUM;
-const VERSAO_APP_ATUAL = "2.13";
+const VERSAO_APP_ATUAL = "2.14";
 const TAMANHO_APK_ATUAL = "3,52 MB";
 const LINK_APK_ATUAL = "https://github.com/caioalmeida555-eng/esportes-fju-app/releases/download/v"
   + VERSAO_APP_ATUAL + "/EsportesFJU-v" + VERSAO_APP_ATUAL + ".apk";
