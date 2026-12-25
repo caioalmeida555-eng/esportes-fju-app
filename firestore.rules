@@ -425,10 +425,28 @@ service cloud.firestore {
       // própria pessoa lê o seu (antes qualquer membro lia o de todos);
       // quem administra continua lendo p/ calcular os agregados.
       match /v27/{docId} {
-        allow read: if (docId == 'estado' || docId == 'agregados')
+        // v27/lideranca {presencas, espera}: só líder/ADM/dono lê e
+        // escreve — presença/avisos fora do alcance do usuário normal
+        // v27/presenca_{uid}: espelho privado dos dias da própria
+        // pessoa (a liderança grava ao confirmar; só ela lê os dela)
+        allow read: if docId == 'lideranca'
+          ? podeAdministrar(regiaoId)
+          : (docId == 'estado' || docId == 'agregados')
           ? membro(regiaoId)
-          : (logado() && (docId == 'u_' + uid() || podeAdministrar(regiaoId)));
-        allow create, update: if (docId == 'estado' || docId == 'agregados')
+          : (logado() && (docId == 'u_' + uid()
+              || docId == 'presenca_' + uid()
+              || podeAdministrar(regiaoId)));
+        allow create, update: if docId == 'lideranca'
+          ? (podeAdministrar(regiaoId)
+             && request.resource.data.keys().hasOnly(['json','atualizadoEm'])
+             && textoOk(request.resource.data.json, 900000)
+             && request.resource.data.atualizadoEm is number)
+          : docId.matches('presenca_.+')
+          ? (podeAdministrar(regiaoId)
+             && request.resource.data.keys().hasOnly(['json','atualizadoEm'])
+             && textoOk(request.resource.data.json, 20000)
+             && request.resource.data.atualizadoEm is number)
+          : (docId == 'estado' || docId == 'agregados')
           ? (podeAdministrar(regiaoId)
              && request.resource.data.keys().hasOnly(['json','atualizadoEm','rev'])
              && (!('rev' in request.resource.data) || request.resource.data.rev is number)
@@ -441,7 +459,8 @@ service cloud.firestore {
              && textoOk(request.resource.data.json, 60000)
              && request.resource.data.atualizadoEm is number);
         allow delete: if podeAdministrar(regiaoId)
-          || (logado() && docId == 'u_' + uid());
+          || (logado() && (docId == 'u_' + uid()
+              || docId == 'presenca_' + uid()));
       }
 
       // Resumo público do time (sem WhatsApp): é o que a tela de inscrições
