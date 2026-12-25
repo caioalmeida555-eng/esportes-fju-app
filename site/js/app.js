@@ -11,10 +11,10 @@ const MAX_BANNERS = 10;
 /* FONTE ÚNICA de versão/tamanho/link (v2.11): o botão de baixar do
    index.html é preenchido daqui; até o APK novo sair, o aplicativo
    anunciado continua sendo o 2.10 (3,47 MB) já publicado. */
-const VERSAO_SITE_NUM = "2.12";
+const VERSAO_SITE_NUM = "2.13";
 const VERSAO_SITE = "site-" + VERSAO_SITE_NUM;
-const VERSAO_APP_ATUAL = "2.12";
-const TAMANHO_APK_ATUAL = "3,51 MB";
+const VERSAO_APP_ATUAL = "2.13";
+const TAMANHO_APK_ATUAL = "3,52 MB";
 const LINK_APK_ATUAL = "https://github.com/caioalmeida555-eng/esportes-fju-app/releases/download/v"
   + VERSAO_APP_ATUAL + "/EsportesFJU-v" + VERSAO_APP_ATUAL + ".apk";
 function aplicarVersaoBaixar() {
@@ -851,9 +851,7 @@ async function depoisDoLogin() {
     S.regiao = cacheRegiao.doc; S.banner = null; S.banners = []; S.carrossel = [];
     telaInicio();
   }
-  const pDono = comTimeout(dbGet("config/dono"), 2500, null)
-    .then(dono => { S.ehDono = !!(dono && dono.uid === S.user.uid); })
-    .catch(() => { S.ehDono = false; });
+  const pDono = conferirDono();
   await Promise.all([pDono, carregarRegiao()]);
   conferirSeloPendenciasTopo();
   mostrarAvisoNotif(); sincronizarAssinaturaPush();
@@ -2303,6 +2301,15 @@ function telaAdmin() {
       </div>
     </div>
     <div class="cartao">
+      <h2>${icone("how_to_reg")} Presença e avisos da liderança</h2>
+      <p class="sub">Confirmar presença na igreja, ranking, avisos de
+        inscrições novas e exportar contatos/WhatsApps. Só líder/ADM/dono,
+        aqui na Administração — fora das Novidades.</p>
+      <div class="linha-botoes">
+        <button class="btn pequeno" id="adm-presenca">Presença (líder/ADM)</button>
+      </div>
+    </div>
+    <div class="cartao">
       <h2>Banners do evento</h2>
       <p class="sub">Até ${MAX_BANNERS} banners em pilha de cartas no topo da tela inicial,
         trocando a cada 4 segundos • ${(S.banners || []).length} de ${MAX_BANNERS}</p>
@@ -2437,6 +2444,12 @@ function telaAdmin() {
     if (window.V27 && V27.abrir) {
       window.__v27AdminDaAdministracao = true;
       V27.abrir("admin");
+    } else toast("Novidades ainda carregando. Tente de novo em instantes.");
+  });
+  ligarSe("#adm-presenca", () => {
+    if (window.V27 && V27.abrir) {
+      window.__v27AdminDaAdministracao = true;
+      V27.abrir("presenca");
     } else toast("Novidades ainda carregando. Tente de novo em instantes.");
   });
   ligarSe("#adm-msg-lider", () => escreverMensagem("lider"));
@@ -3137,10 +3150,22 @@ function telaErros() {
   window.scrollTo(0, 0);
 }
 
+/* Conferência do dono SEM envenenar: timeout/falha NÃO vira "não é dono"
+   (era isso que mostrava o aviso vermelho p/ a conta certa em rede lenta);
+   fica desconhecido (null) e a área do dono reconfere ao abrir. */
+async function conferirDono() {
+  try {
+    const dono = await comTimeout(dbGet("config/dono"), 8000, undefined);
+    if (dono === undefined) return S.ehDono; // timeout: mantém o que sabia
+    S.ehDono = !!(dono && dono.uid === S.user.uid);
+  } catch (e) { /* rede/permissão momentânea: não conclui nada */ }
+  return S.ehDono;
+}
 /* ---------------- área do dono ---------------- */
 async function telaDono() {
   S.telaAtual = "dono"; mostrarTopo(true);
   tela.innerHTML = `<div class="carregando">Carregando a área do dono…</div>`;
+  if (!S.ehDono) await conferirDono(); // reconferência fresca ao abrir
   const aviso = S.ehDono ? "" : `
     <div class="aviso-vermelho">
       <strong>Conta Google ainda não é a do dono na central</strong>

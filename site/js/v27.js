@@ -38,6 +38,7 @@
     torneios: null, torneioSel: "", avisoInscricaoFeito: false,
     rankingRegioes: null, rankingEm: 0, processandoConvite: false,
     estadoRev: 0, estadoBase: null, agregados: null, usuariosRegiao: "",
+    minhasPresencasDias: [],
   };
   const DIA = 86400e3;
 
@@ -243,6 +244,12 @@
       demoDB[`regioes/${id}/v27/u_${uid()}`] = {
         json: JSON.stringify(meuDemo), atualizadoEm: agora };
     }
+    if (uid() && !demoDB[`regioes/${id}/v27/presenca_${uid()}`]) {
+      demoDB[`regioes/${id}/v27/presenca_${uid()}`] = {
+        json: JSON.stringify({ nome: meuNome(),
+          dias: [emDias(-7), emDias(-2)] }),
+        atualizadoEm: agora };
+    }
     /* v2.8 demo: ranking das regiões do mês atual */
     const mesDemo = agora ? new Date(agora).getFullYear() + "-"
       + String(new Date(agora).getMonth() + 1).padStart(2, "0") : "";
@@ -316,6 +323,75 @@
   }
 
 
+
+  /* ---------------- presença: meus dias x confirmação ----------------
+     Confirmar é só do líder/ADM (área de Administração, tela
+     presenca). O usuário normal só vê os dias em que ELE foi e o
+     lugar dele no ranking: a liderança espelha os dias de cada
+     pessoa no documento privado presenca_{uid} (só ela lê), porque
+     a lista completa mora em v27/lideranca. */
+  function diasPresencaValor(valor) {
+    const arr = Array.isArray(valor) ? valor
+      : (valor && Array.isArray(valor.dias) ? valor.dias : []);
+    return [...new Set(arr.filter(Boolean).map(String))].sort();
+  }
+  function nomePresencaValor(chave, valor) {
+    if (valor && valor.nome) return valor.nome;
+    return String(chave || "").split("|")[0].replace(/-/g, " ");
+  }
+  function presencaEhDe(chave, valor, nome) {
+    if (!nome) return false;
+    return String(chave || "").startsWith(slug(nome) + "|")
+      || slug(nomePresencaValor(chave, valor)) === slug(nome)
+      || norm(nomePresencaValor(chave, valor)) === norm(nome);
+  }
+  function meusDiasPresenca() {
+    const dias = new Set(V.minhasPresencasDias || []);
+    for (const [chave, valor] of
+        Object.entries((V.estado && V.estado.presencas) || {}))
+      if (presencaEhDe(chave, valor, meuNome()))
+        diasPresencaValor(valor).forEach(d => dias.add(d));
+    return [...dias].sort();
+  }
+  function meuRankingPresenca() {
+    const mes = hojeISO().slice(0, 7);
+    const minhas = meusDiasPresenca()
+      .filter(d => d.startsWith(mes)).length;
+    const ranking = (V.agregados && V.agregados.mes === mes
+      && V.agregados.rankingPresenca) || [];
+    const i = ranking.findIndex(item => item
+      && (presencaEhDe(item.chave, item, meuNome())
+        || slug(item.nome || "") === slug(meuNome())));
+    return i >= 0
+      ? { posicao: i + 1,
+          presencas: Math.max(minhas, ranking[i].presencas || 0) }
+      : { posicao: 0, presencas: minhas };
+  }
+  /* liderança: espelha os dias de cada pessoa no presenca_{uid}
+     dela (casando pelo nome com quem já entrou nas Novidades) */
+  async function espelharPresencas() {
+    if (!ehAdmin()) return;
+    try {
+      if (!V.usuarios) await carregarUsuarios().catch(() => {});
+      const porNome = {};
+      for (const [chave, valor] of
+          Object.entries(V.estado.presencas || {})) {
+        const slugNome = slug(nomePresencaValor(chave, valor));
+        porNome[slugNome] = porNome[slugNome] || new Set();
+        diasPresencaValor(valor).forEach(d => porNome[slugNome].add(d));
+      }
+      for (const u of V.usuarios || []) {
+        const nome = u.dados && u.dados.nome;
+        if (!u.uid || !nome) continue;
+        const dias = porNome[slug(nome)];
+        if (!dias) continue;
+        await dbSet(`regioes/${regiaoId()}/v27/presenca_${u.uid}`,
+          { json: JSON.stringify({ nome, dias: [...dias].sort() }),
+            atualizadoEm: Date.now() }).catch(() => {});
+      }
+    } catch (e) { /* espelho é leitura da pessoa; tenta no próximo salvar */ }
+  }
+
   /* ---------------- agregados (1 documento de totais) ----------------
      regioes/{id}/v27/agregados {json, atualizadoEm}: votos da enquete,
      melhor jogador, torcida, satisfação, jovens, ranking de pontos,
@@ -352,6 +428,22 @@
         .push({ nome: d.nome || "Sem nome", ts: d.conviteResgatadoEm || 0 });
     }
     ag.rankingPontos.sort((a, b) => b.pontos - a.pontos);
+    /* presença: total do mês + ranking do mês (só nome e contagem;
+       os dias de cada um ficam no espelho privado presenca_{uid}) */
+    ag.mes = hojeISO().slice(0, 7);
+    ag.presencasMes = 0;
+    ag.rankingPresenca = Object.entries(
+        (V.estado && V.estado.presencas) || {})
+      .map(([chave, valor]) => {
+        const dias = diasPresencaValor(valor)
+          .filter(d => d.startsWith(ag.mes));
+        ag.presencasMes += dias.length;
+        return { chave, nome: nomePresencaValor(chave, valor),
+          presencas: dias.length };
+      })
+      .filter(item => item.presencas > 0)
+      .sort((a, b) => b.presencas - a.presencas)
+      .slice(0, 20);
     return ag;
   }
   async function publicarAgregados() {
@@ -427,17 +519,42 @@
         let falhou = false;
         const buscar = caminho => dbGet(caminho)
           .catch(() => { falhou = true; return null; });
-        const [docEstado, docMeu, docAgregados] = await Promise.all([
+        const [docEstado, docMeu, docAgregados, docLideranca,
+            docMinhaPresenca] = await Promise.all([
           buscar(`regioes/${id}/v27/estado`),
           buscar(`regioes/${id}/v27/u_${uid()}`),
           buscar(`regioes/${id}/v27/agregados`),
+          ehAdmin() ? buscar(`regioes/${id}/v27/lideranca`)
+            : Promise.resolve(null),
+          buscar(`regioes/${id}/v27/presenca_${uid()}`),
         ]);
+        const espelhoPresenca = lerJsonDoc(docMinhaPresenca);
+        if (espelhoPresenca && Array.isArray(espelhoPresenca.dias))
+          V.minhasPresencasDias = espelhoPresenca.dias;
         V.estadoRev = Number(docEstado && docEstado.rev) || 0;
         V.agregados = lerJsonDoc(docAgregados) || V.agregados;
         /* offline: usa a cópia guardada neste aparelho (v2.8) */
         const cache = (falhou || !navigator.onLine) ? lerCacheLocal(id) : null;
         V.estado = completar(lerJsonDoc(docEstado)
           || (cache && cache.estado), estadoPadrao());
+        /* presenças/espera moram em v27/lideranca (só liderança lê) */
+        const lid = lerJsonDoc(docLideranca);
+        if (ehAdmin() && lid) {
+          if (lid.presencas) V.estado.presencas = lid.presencas;
+          if (lid.espera) V.estado.espera = lid.espera;
+          for (const chave of ["quiz", "quemSouEu", "missao",
+              "medalhasCodigos"])
+            if (lid[chave]) V.estado[chave] = lid[chave];
+        }
+        if (!ehAdmin() && !DEMO) {
+          V.estado.presencas = {}; V.estado.espera = [];
+          delete V.estado.medalhasCodigos;
+          for (const chave of ["quiz", "quemSouEu", "missao"])
+            if (V.estado[chave]) {
+              delete V.estado[chave].resposta;
+              delete V.estado[chave].correta;
+            }
+        }
         V.meu = completar(lerJsonDoc(docMeu)
           || (cache && cache.meu), meuPadrao());
         if (!Array.isArray(V.meu.figurinhas)) V.meu.figurinhas = [];
@@ -508,8 +625,35 @@
         toast("Outro ADM alterou as novidades agora há pouco: juntei as alterações sem apagar nada.");
       }
       const novaRev = V.estadoRev + 1;
+      await dbSet(`regioes/${regiaoId()}/v27/lideranca`,
+        { json: JSON.stringify({ presencas: V.estado.presencas || {},
+            espera: V.estado.espera || [], quiz: V.estado.quiz || null,
+            quemSouEu: V.estado.quemSouEu || null,
+            missao: V.estado.missao || null,
+            medalhasCodigos: V.estado.medalhasCodigos || {} }),
+          atualizadoEm: Date.now() });
+      await espelharPresencas();
+      const estadoPublico = JSON.parse(JSON.stringify(V.estado));
+      estadoPublico.presencas = {}; estadoPublico.espera = [];
+      for (const chave of ["quiz", "quemSouEu", "missao"]) {
+        const d = estadoPublico[chave];
+        if (!d) continue;
+        const pura = d.resposta
+          || (d.opcoes && d.correta !== undefined
+              ? d.opcoes[d.correta] : "");
+        if (pura) d.respostaHash = await sha256("resposta:" + slug(pura));
+        delete d.resposta; delete d.correta;
+      }
+      if (estadoPublico.medalhasCodigos) {
+        estadoPublico.medalhasHashes = {};
+        for (const [cod, med] of
+            Object.entries(estadoPublico.medalhasCodigos))
+          estadoPublico.medalhasHashes[
+            await sha256("medalha:" + cod.trim().toUpperCase())] = med;
+        delete estadoPublico.medalhasCodigos;
+      }
       await dbSet(`regioes/${regiaoId()}/v27/estado`,
-        { json: JSON.stringify(V.estado), rev: novaRev, atualizadoEm: Date.now() });
+        { json: JSON.stringify(estadoPublico), rev: novaRev, atualizadoEm: Date.now() });
       V.estadoRev = novaRev;
       V.estadoBase = JSON.parse(JSON.stringify(V.estado));
     } catch (e) {
@@ -1099,7 +1243,7 @@
   const ATALHOS = [
     ["eventos", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M180-80q-24 0-42-18t-18-42v-620q0-24 18-42t42-18h65v-28q0-13.6 9.2-22.8 9.2-9.2 22.8-9.2 14.02 0 23.51 9.2Q310-861.6 310-848v28h340v-28q0-13.6 9.2-22.8 9.2-9.2 22.8-9.2 14.03 0 23.51 9.2Q715-861.6 715-848v28h65q24 0 42 18t18 42v620q0 24-18 42t-42 18H180Zm0-60h600v-430H180v430Zm0-490h600v-130H180v130Zm0 0v-130 130Zm300 230q-17 0-28.5-11.5T440-440q0-17 11.5-28.5T480-480q17 0 28.5 11.5T520-440q0 17-11.5 28.5T480-400Zm-160 0q-17 0-28.5-11.5T280-440q0-17 11.5-28.5T320-480q17 0 28.5 11.5T360-440q0 17-11.5 28.5T320-400Zm320 0q-17 0-28.5-11.5T600-440q0-17 11.5-28.5T640-480q17 0 28.5 11.5T680-440q0 17-11.5 28.5T640-400ZM480-240q-17 0-28.5-11.5T440-280q0-17 11.5-28.5T480-320q17 0 28.5 11.5T520-280q0 17-11.5 28.5T480-240Zm-160 0q-17 0-28.5-11.5T280-280q0-17 11.5-28.5T320-320q17 0 28.5 11.5T360-280q0 17-11.5 28.5T320-240Zm320 0q-17 0-28.5-11.5T600-280q0-17 11.5-28.5T640-320q17 0 28.5 11.5T680-280q0 17-11.5 28.5T640-240Z"/></svg>', "Eventos e treinos"], ["resultados", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M608-365q-14 0-24.5-10.5T573-400v-160q0-14 10.5-24.5T608-595h99q14 0 24.5 10.5T742-560v160q0 14-10.5 24.5T707-365h-99Zm15-50h69v-130h-69v130Zm-355 0h94q10.83 0 17.92 7.12 7.08 7.11 7.08 18 0 10.88-7.08 17.88-7.09 7-17.92 7H253q-14 0-24.5-10.5T218-400v-69q0-14 10.5-24.5T253-504h84v-41h-94q-10.83 0-17.92-7.12-7.08-7.11-7.08-18 0-10.88 7.08-17.88 7.09-7 17.92-7h109q14 0 24.5 10.5T387-560v69q0 14-10.5 24.5T352-456h-84v41ZM140-160q-24 0-42-18t-18-42v-520q0-24 18-42t42-18h150v-50q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v50h260v-50q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v50h150q24 0 42 18t18 42v520q0 24-18 42t-42 18H140Zm10-70h305v-35q0-10.83 7.12-17.92 7.11-7.08 18-7.08 10.88 0 17.88 7.08 7 7.09 7 17.92v35h305v-500H505v35q0 10.83-7.12 17.92-7.11 7.08-18 7.08-10.88 0-17.88-7.08-7-7.09-7-17.92v-35H150v500Zm0 0v-500 500Zm330-293q-13 0-21.5-8.5T450-553q0-13 8.5-21.5T480-583q13 0 21.5 8.5T510-553q0 13-8.5 21.5T480-523Zm0 146q-13 0-21.5-8.5T450-407q0-13 8.5-21.5T480-437q13 0 21.5 8.5T510-407q0 13-8.5 21.5T480-377Z"/></svg>', "Resultados"],
     ["votacoes", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M180-80q-24 0-42-18t-18-42v-175q0-10.57 4-21.13 4-10.57 12-18.87l98-109q9-10 21.5-10t21.37 8.87Q285-457 285.5-444.5 286-432 278-423l-98 108h600l-92-105q-8-9-7.28-20.93.72-11.92 8.64-20.12Q698-470 711-470t22 10l92 105q8 8 11.5 18.67Q840-325.67 840-315v175q0 24-18 42t-42 18H180Zm0-60h600v-115H180v115Zm262-245L283-544q-19-19-17-42.5t20-41.5l212-212q16.93-16.56 41.97-17.28Q565-858 583-840l159 159q17 17 17.5 40.5T740-597L528-385q-17 17-42 18t-44-18Zm249-257L541-792 333-584l150 150 208-208ZM180-140v-115 115Z"/></svg>', "Enquete e votação"], ["mural", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="m506-413-56-72q-5-6-12-5.5t-12 6.5l-63 83q-5 8-1.1 16 3.89 8 13.1 8h331q9.21 0 13.1-8 3.9-8-1.1-16l-97-131q-5-6-12-6t-12 6l-91 119ZM260-200q-24 0-42-18t-18-42v-560q0-24 18-42t42-18h560q24 0 42 18t18 42v560q0 24-18 42t-42 18H260Zm0-60h560v-560H260v560ZM140-80q-24 0-42-18t-18-42v-590q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v590h590q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32Q742.75-80 730-80H140Zm120-740v560-560Z"/></svg>', "Mural e fotos"],
-    ["presenca", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M140-160q-24.75 0-42.37-17.63Q80-195.25 80-220v-34q0-34 17-62.5t51-43.5q72-32 132-46t120-14q14 0 29 .75t27 2.25q12.12 1.55 20.56 11.64 8.44 10.08 6.44 22.5-2 10.86-11.5 18.36T450-358q-14-1-27-1.5t-23-.5q-58 0-105.5 10.5T172-306q-17 8-24.5 23t-7.5 29v34h319q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H140Zm485-68 192-192q9-9 21-9t21 9q9 9 9 21t-9 21L646-165q-9 9-21 9t-21-9l-99-99q-9-9-9-21t9-21q9-9 21-9t21 9l78 78ZM400-482q-66 0-108-42t-42-108q0-66 42-108t108-42q66 0 108 42t42 108q0 66-42 108t-108 42Zm45 248Zm-45-308q39 0 64.5-25.5T490-632q0-39-25.5-64.5T400-722q-39 0-64.5 25.5T310-632q0 39 25.5 64.5T400-542Zm0-90Z"/></svg>', "Presença"], ["diversao", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M543-340q16.6 0 28.8-12.2T584-381q0-16.6-12.2-28.8T543-422q-16.6 0-28.8 12.2T502-381q0 16.6 12.2 28.8T543-340Zm-1-126q10 0 16.5-6.5T567-489q3-16 10.8-27.62 7.8-11.62 28.2-31.38 28-27 38-45.95 10-18.95 10-44.56 0-46.1-31.5-75.29Q591-743 540.37-743q-32.76 0-59.57 15-26.8 15-42.8 42-5 8-1 17t14 14q9 4 18 .67 9-3.34 15-11.67 11-16 24.85-23.5Q522.69-697 540-697q29 0 48 17t19 43q0 20-9 35t-32 32q-28 25-36.5 40T519-489q-1 9.2 5.84 16.1 6.85 6.9 17.16 6.9ZM260-200q-24 0-42-18t-18-42v-560q0-24 18-42t42-18h560q24 0 42 18t18 42v560q0 24-18 42t-42 18H260Zm0-60h560v-560H260v560ZM140-80q-24 0-42-18t-18-42v-590q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v590h590q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32Q742.75-80 730-80H140Zm120-740v560-560Z"/></svg>', "Quiz e desafios"],
+    ["diversao", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M543-340q16.6 0 28.8-12.2T584-381q0-16.6-12.2-28.8T543-422q-16.6 0-28.8 12.2T502-381q0 16.6 12.2 28.8T543-340Zm-1-126q10 0 16.5-6.5T567-489q3-16 10.8-27.62 7.8-11.62 28.2-31.38 28-27 38-45.95 10-18.95 10-44.56 0-46.1-31.5-75.29Q591-743 540.37-743q-32.76 0-59.57 15-26.8 15-42.8 42-5 8-1 17t14 14q9 4 18 .67 9-3.34 15-11.67 11-16 24.85-23.5Q522.69-697 540-697q29 0 48 17t19 43q0 20-9 35t-32 32q-28 25-36.5 40T519-489q-1 9.2 5.84 16.1 6.85 6.9 17.16 6.9ZM260-200q-24 0-42-18t-18-42v-560q0-24 18-42t42-18h560q24 0 42 18t18 42v560q0 24-18 42t-42 18H260Zm0-60h560v-560H260v560ZM140-80q-24 0-42-18t-18-42v-590q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v590h590q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32Q742.75-80 730-80H140Zm120-740v560-560Z"/></svg>', "Quiz e desafios"],
     ["album", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="m152-145-23-7q-32-14-43.5-48t6.5-67l60-136v258Zm186 78q-34 0-58-24t-24-58v-207l92 262q2 8 6 14t10 13h-26Zm188-24q-21 9-44-4t-33-36L258-650q-10-23 2-45t37-32l318-115q23-8 45 4t32 36l191 513q7 25-3 49t-35 33L526-91Zm-82-495q12 0 21-9t9-21q0-12-9-21t-21-9q-12 0-21 9t-9 21q0 12 9 21t21 9Zm63 437 318-116-191-519-318 115 191 520ZM316-669l318-115-318 115Z"/></svg>', "Álbum de figurinhas"], ["perfil", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M232-247h239v-14q0-18-9-32t-23-19q-32-11-50-14.5t-35-3.5q-19 0-40.5 4.5T265-312q-15 5-24 19t-9 32v14Zm361-67h120q10.83 0 17.92-7.12 7.08-7.11 7.08-18 0-10.88-7.08-17.88-7.09-7-17.92-7H593q-10.83 0-17.92 7.12-7.08 7.11-7.08 18 0 10.88 7.08 17.88 7.09 7 17.92 7Zm-239-50q22.5 0 38.25-15.75T408-418q0-22.5-15.75-38.25T354-472q-22.5 0-38.25 15.75T300-418q0 22.5 15.75 38.25T354-364Zm239-63h120q10.83 0 17.92-7.12 7.08-7.11 7.08-18 0-10.88-7.08-17.88-7.09-7-17.92-7H593q-10.83 0-17.92 7.12-7.08 7.11-7.08 18 0 10.88 7.08 17.88 7.09 7 17.92 7ZM140-80q-24 0-42-18t-18-42v-480q0-24 18-42t42-18h250v-140q0-24 18-42t42.41-18h59.18Q534-880 552-862q18 18 18 42v140h250q24 0 42 18t18 42v480q0 24-18 42t-42 18H140Zm0-60h680v-480H570v30q0 28-18 44t-42.41 16h-59.18Q426-530 408-546q-18-16-18-44v-30H140v480Zm310-450h60v-230h-60v230Zm30 210Z"/></svg>', "Meu perfil"],
     ["amigos", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M474-486q26-32 38.5-66t12.5-79q0-45-12.5-79T474-776q76-17 133.5 23T665-631q0 82-57.5 122T474-486Zm202 326q5-15 9.5-29.5T690-220v-34q0-51-26-95t-90-74q173 22 236.5 64T874-254v34q0 24.75-17.62 42.37Q838.75-160 814-160H676Zm124-389h-70q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h70v-70q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v70h70q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5h-70v70q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-70Zm-485 68q-66 0-108-42t-42-108q0-66 42-108t108-42q66 0 108 42t42 108q0 66-42 108t-108 42ZM0-220v-34q0-35 18.5-63.5T68-360q72-32 128.5-46T315-420q62 0 118 14t128 46q31 14 50 42.5t19 63.5v34q0 24.75-17.62 42.37Q594.75-160 570-160H60q-24.75 0-42.37-17.63Q0-195.25 0-220Zm315-321q39 0 64.5-25.5T405-631q0-39-25.5-64.5T315-721q-39 0-64.5 25.5T225-631q0 39 25.5 64.5T315-541ZM60-220h510v-34q0-16-8-30t-25-22q-69-32-117-43t-105-11q-57 0-104.5 11T92-306q-15 7-23.5 21.5T60-254v34Zm255-411Zm0 411Z"/></svg>', "Desafio dos amigos"], ["ranking", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="m480-483-76 57q-5 3-9.5 0t-2.5-8l29-93-78-61q-5-3-2.5-8t7.5-5h94l31-96q2-5 7-5t7 5l30 96h95q5 0 7.5 5t-2.5 8l-78 61 28 93q2 5-2 8t-9 0l-76-57Zm0 364L284-53q-14 5-27-4.5T244-82v-262q-45-47-64.5-103T160-560q0-136 92-228t228-92q136 0 228 92t92 228q0 57-19.5 113T716-344v262q0 15-13 24.5T676-53l-196-66Zm0-181q109 0 184.5-75.5T740-560q0-109-75.5-184.5T480-820q-109 0-184.5 75.5T220-560q0 109 75.5 184.5T480-300ZM304-124l176-55 176 55v-171q-40 29-86 42t-90 13q-44 0-90-13t-86-42v171Zm176-86Z"/></svg>', "Ranking das regiões"],
     ["torcida", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M479.5-267q72.5 0 121.5-49t49-121.5q0-72.5-49-121T479.5-607q-72.5 0-121 48.5t-48.5 121q0 72.5 48.5 121.5t121 49Zm0-60q-47.5 0-78.5-31.5t-31-79q0-47.5 31-78.5t78.5-31q47.5 0 79 31t31.5 78.5q0 47.5-31.5 79t-79 31.5ZM140-120q-24 0-42-18t-18-42v-513q0-23 18-41.5t42-18.5h147l55-66q8-11 20-16t26-5h184q14 0 26 5t20 16l55 66h147q23 0 41.5 18.5T880-693v513q0 24-18.5 42T820-120H140Zm0-60h680v-513H645l-73-87H388l-73 87H140v513Zm340-257Z"/></svg>', "Foto da torcida"], ["historico", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M477-120q-142 0-243.5-95.5T121-451q-1-12 7.5-21t21.5-9q12 0 20.5 8.5T181-451q11 115 95 193t201 78q127 0 215-89t88-216q0-124-89-209.5T477-780q-68 0-127.5 31T246-667h75q13 0 21.5 8.5T351-637q0 13-8.5 21.5T321-607H172q-13 0-21.5-8.5T142-637v-148q0-13 8.5-21.5T172-815q13 0 21.5 8.5T202-785v76q52-61 123.5-96T477-840q75 0 141 28t115.5 76.5Q783-687 811.5-622T840-482q0 75-28.5 141t-78 115Q684-177 618-148.5T477-120Zm34-374 115 113q9 9 9 21.5t-9 21.5q-9 9-21 9t-21-9L460-460q-5-5-7-10.5t-2-11.5v-171q0-13 8.5-21.5T481-683q13 0 21.5 8.5T511-653v159Z"/></svg>', "Meu histórico"],
@@ -1107,6 +1251,7 @@
     ["regioes", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="m592-127-243-86-188 75q-8 3-15 1.5t-13-5.5q-6-4-9.5-10t-3.5-14v-565q0-13 7.5-23t19.5-15l182-64q5-2 10-2.5t10-.5q5 0 10 .5t10 2.5l243 85 187-75q8-3 15-2t13 5q6 4 9.5 10.5T840-795v572q0 11-7.5 19T814-192l-182 65q-5 2-10 2.5t-10 .5q-5 0-10-.5t-10-2.5Zm-14-68v-505l-196-66v505l196 66Zm60 0 142-47v-512l-142 54v505Zm-458-12 142-54v-505l-142 47v512Zm458-493v505-505Zm-316-66v505-505Z"/></svg>', "Regiões e convite"], ["projetos", '<svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M480-84q-5.32 0-9.88-1-4.56-1-9.12-3-139-47-220-168.5t-81-266.61V-719q0-19.26 10.88-34.66Q181.75-769.07 199-776l260-97q11-4 21-4t21 4l260 97q17.25 6.93 28.13 22.34Q800-738.26 800-719v195.89Q800-378 719-256.5T499-88q-4.56 2-9.12 3T480-84Zm0-59q115-38 187.5-143.5T740-523v-196l-260-98-260 98v196q0 131 72.5 236.5T480-143Zm0-337Z"/></svg>', "Projetos da FJU"],
     ["carteirinha", '<svg viewBox="0 0 960 960" fill="none" stroke="currentColor" stroke-width="64" aria-hidden="true"><rect x="90" y="190" width="780" height="580" rx="90"/><circle cx="330" cy="430" r="105" fill="currentColor" stroke="none"/><path d="M170 700c35-105 105-155 160-155s125 50 160 155" fill="currentColor" stroke="none"/><path d="M565 390h215M565 520h215" stroke-linecap="round"/></svg>', "Carteirinha do jovem"],
     ["agenda", '<svg viewBox="0 0 960 960" fill="none" stroke="currentColor" stroke-width="64" aria-hidden="true"><rect x="130" y="180" width="700" height="650" rx="80"/><path d="M130 380h700M300 110v150M660 110v150" stroke-linecap="round"/><circle cx="320" cy="540" r="42" fill="currentColor" stroke="none"/><circle cx="480" cy="540" r="42" fill="currentColor" stroke="none"/><circle cx="640" cy="540" r="42" fill="currentColor" stroke="none"/><circle cx="320" cy="700" r="42" fill="currentColor" stroke="none"/><circle cx="480" cy="700" r="42" fill="currentColor" stroke="none"/></svg>', "Agenda da semana"],
+    ["minhas-presencas", '<svg viewBox="0 0 960 960" fill="none" stroke="currentColor" stroke-width="64" aria-hidden="true"><rect x="150" y="180" width="520" height="650" rx="80"/><path d="M150 380h520M300 110v150M520 110v150" stroke-linecap="round"/><path d="M330 610l95 95 185-205" stroke-linecap="round" stroke-linejoin="round"/></svg>', "Minhas presenças"],
   ];
   function gradeAtalhos(clara) {
     return `<div class="v27-grade${clara ? " v27-grade-clara" : ""}">`
@@ -1686,7 +1831,8 @@
     if (telao) { telao.remove(); return; }
     /* Organizar as Novidades mora na área de Administração: o voltar
        de lá retorna para a Administração, não para as Novidades */
-    if (V.telaV27 === "admin" && window.__v27AdminDaAdministracao) {
+    if ((V.telaV27 === "admin" || V.telaV27 === "presenca")
+        && window.__v27AdminDaAdministracao) {
       window.__v27AdminDaAdministracao = false;
       V.telaV27 = "";
       if (typeof telaAdmin === "function") { telaAdmin(); return; }
@@ -1706,6 +1852,7 @@
       torneio: telaTorneioVivo, time: telaTime, regioes: telaRegioes,
       admin: telaAdminV27, visitante: telaVisitante, projetos: telaProjetos,
       carteirinha: telaCarteirinha, agenda: telaAgenda,
+      "minhas-presencas": telaMinhasPresencas,
     };
     (telas[nome] || telaHub)();
   }
@@ -2381,14 +2528,61 @@
     return [...pessoas.values()].sort((a, b) => a.nome.localeCompare(b.nome));
   }
   function rankingPresenca(mesAtual) {
-    const prefixo = new Date().toISOString().slice(0, 7);
-    return Object.values(V.estado.presencas || {})
-      .map(p => ({ nome: p.nome, dias: p.dias || [],
-        qtd: (p.dias || []).filter(d => !mesAtual || String(d).startsWith(prefixo)).length }))
+    const prefixo = hojeISO().slice(0, 7);
+    const porNome = {};
+    for (const [chave, valor] of
+        Object.entries(V.estado.presencas || {})) {
+      const nome = nomePresencaValor(chave, valor);
+      const slugNome = slug(nome);
+      porNome[slugNome] = porNome[slugNome]
+        || { nome, dias: new Set() };
+      diasPresencaValor(valor).forEach(d => porNome[slugNome].dias.add(d));
+    }
+    return Object.values(porNome)
+      .map(p => ({ nome: p.nome, dias: [...p.dias].sort(),
+        qtd: [...p.dias].filter(d => !mesAtual
+          || String(d).startsWith(prefixo)).length }))
       .filter(p => p.qtd > 0)
       .sort((a, b) => b.qtd - a.qtd);
   }
+  /* Minhas presenças (usuário normal): só os dias em que EU fui e
+     o meu lugar no ranking. Sem confirmar e sem lista dos outros. */
+  async function telaMinhasPresencas() {
+    abrirTela("minhas-presencas", carregandoHtml("Minhas presenças"));
+    await carregar();
+    const dias = meusDiasPresenca();
+    const mes = hojeISO().slice(0, 7);
+    const noMes = dias.filter(d => d.startsWith(mes)).length;
+    const ranking = meuRankingPresenca();
+    abrirTela("minhas-presencas",
+      cabecalho(icone("how_to_reg") + "Minhas presenças",
+        regiaoNome() + " • Esportes FJU")
+      + `<div class="cartao"><h2>${icone("check_circle")} Dias em que você foi</h2>`
+      + (dias.length
+        ? dias.slice().reverse().map(d =>
+            `<div class="v27-item"><div class="cresce">
+               <strong>${dataBR(d)}</strong></div>
+               <strong>${icone("check_circle")}</strong></div>`).join("")
+        : `<p class="sub">Nenhuma presença registrada ainda. Quando a
+             liderança confirmar sua presença na igreja, o dia
+             aparece aqui.</p>`)
+      + `</div>`
+      + `<div class="cartao"><h2>${icone("workspace_premium")} Seu ranking de presença</h2>
+           <p class="sub"><strong>${noMes} presença(s)</strong> neste mês
+             • ${dias.length} no total</p>`
+      + (ranking.posicao
+        ? `<p class="sub">Você está em <strong>${ranking.posicao}º</strong>
+             no ranking de presença do mês.</p>`
+        : (noMes
+          ? `<p class="sub">Seu lugar no ranking do mês aparece quando
+               a liderança sincronizar.</p>` : ""))
+      + `</div>`);
+  }
   async function telaPresenca() {
+    if (!ehAdmin()) {
+      toast("Presença é só do líder/ADM/dono, na área de Administração.");
+      telaHub(); return;
+    }
     abrirTela("presenca", carregandoHtml("Presença"));
     await carregar();
     const hoje = hojeISO();
@@ -2404,15 +2598,17 @@
              <strong>${p.qtd} presença(s)</strong></div>`).join("") + `</div>`
       : `<p class="sub">${vazio}</p>`;
     abrirTela("presenca", cabecalho(icone("how_to_reg") + "Presença na igreja",
-        "Confirmação de quem compareceu — só controle, a inscrição não fica inválida")
-      + `<div class="v27-aviso">${icone("info")} A presença é só um controle de quem está vindo à igreja.
-           Quem não confirmar <strong>não perde a inscrição</strong>.</div>`
+        "Confirmação de quem compareceu")
       + (ehAdmin() ? `<div class="cartao"><h2>${icone("check_circle")} Confirmar presença de hoje (${dataBR(hoje)})</h2>
            <p class="sub">Botão ao lado do nome de cada inscrito. Cada dia que a pessoa vier,
              confirme de novo: os dias ficam registrados no nome dela.</p>`
           + (inscritos.length ? inscritos.map(p => {
-              const registro = (V.estado.presencas || {})[p.chave];
-              const dias = registro ? registro.dias || [] : [];
+              const dias = [...new Set(Object.entries(
+                  V.estado.presencas || {})
+                .filter(([chave, valor]) =>
+                  presencaEhDe(chave, valor, p.nome))
+                .flatMap(([, valor]) => diasPresencaValor(valor)))]
+                .sort();
               const veioHoje = dias.includes(hoje);
               return `<div class="v27-item"><div class="cresce">
                   <strong>${esc(p.nome)}</strong>
@@ -2429,15 +2625,33 @@
       + `<div class="cartao"><h2>${icone("workspace_premium")} Ranking de presença do mês</h2>`
       + listaRanking(rankingMes, "Nenhuma presença registrada neste mês ainda.") + `</div>`
       + `<div class="cartao"><h2>${icone("assignment")} Presenças registradas (geral)</h2>`
-      + listaRanking(rankingGeral, "Nenhuma presença registrada ainda.") + `</div>`);
+      + listaRanking(rankingGeral, "Nenhuma presença registrada ainda.") + `</div>`
+      + `<div class="cartao"><h2>${icone("campaign")} Avisos da liderança</h2>
+           <p class="sub">Inscrições novas e contatos ficam só aqui,
+             na área do líder/ADM — confira em Administração, em Inscrições.</p>
+           <label class="rotulo" for="v27-export-modalidade">Modalidade (exportar)</label>
+           <select class="campo" id="v27-export-modalidade">
+             <option value="">Todas as modalidades</option>
+             ${(window.MODALIDADES || []).map(m =>
+               `<option value="${esc(m.nome)}">${esc(m.nome)}</option>`).join("")}
+           </select>
+           <div class="linha-botoes">
+             <button type="button" class="btn" data-v27-exportar="vcf">Exportar contatos (.vcf)</button>
+             <button type="button" class="btn claro" data-v27-exportar="csv">Exportar (.csv)</button>
+           </div></div>`);
+    tela.querySelectorAll("[data-v27-exportar]").forEach(b => {
+      b.onclick = () => exportarContatos(b.dataset.v27Exportar);
+    });
     tela.querySelectorAll("[data-v27-presenca]").forEach(b => {
       b.onclick = async () => {
         if (!ehAdmin()) { toast("Só líder/ADM confirma presença."); return; }
         const chave = b.dataset.v27Presenca;
         V.estado.presencas = V.estado.presencas || {};
-        const registro = V.estado.presencas[chave]
-          || { nome: b.dataset.nome, dias: [] };
-        registro.nome = b.dataset.nome;
+        const registro = { nome: b.dataset.nome,
+          dias: [...new Set(Object.entries(V.estado.presencas)
+            .filter(([c, valor]) =>
+              presencaEhDe(c, valor, b.dataset.nome))
+            .flatMap(([, valor]) => diasPresencaValor(valor)))] };
         if (registro.dias.includes(hoje)) {
           registro.dias = registro.dias.filter(d => d !== hoje);
           toast("Presença de hoje desfeita para " + registro.nome + ".");
@@ -2445,6 +2659,10 @@
           registro.dias.push(hoje);
           toast("Presença confirmada: " + registro.nome);
         }
+        for (const c of Object.keys(V.estado.presencas))
+          if (c !== chave && presencaEhDe(c,
+              V.estado.presencas[c], registro.nome))
+            delete V.estado.presencas[c];
         V.estado.presencas[chave] = registro;
         if (await salvarEstado()) telaPresenca();
       };
@@ -2485,8 +2703,7 @@
       const acertou = tipo === "quiz" ? V.meu.quizAcertou : V.meu.quemAcertou;
       corpo = `<p class="sub">${esc(dados.pergunta || dados.dica)}</p>
         <p class="sub">${acertou ? icone("check_circle") + " Você acertou esta semana! Volte na próxima."
-          : icone("cancel") + " Não foi dessa vez. A resposta certa era: <strong>"
-            + esc(dados.opcoes[dados.correta] || "") + "</strong>. Semana que vem tem outra!"}</p>`;
+          : icone("cancel") + " Não foi dessa vez. Semana que vem tem outra!"}</p>`;
     } else {
       corpo = `<p class="sub">${esc(dados.pergunta || dados.dica)}</p>
         <p class="sub">Valendo 20 pontos + figurinha. Só uma tentativa por semana!</p>`
@@ -2573,7 +2790,10 @@
       b.onclick = async () => {
         const [tipo, indice] = b.dataset.v27Pergunta.split(":");
         const dados = tipo === "quiz" ? V.estado.quiz : V.estado.quemSouEu;
-        const acertou = Number(indice) === dados.correta;
+        const acertou = dados.correta !== undefined
+          ? Number(indice) === dados.correta
+          : dados.respostaHash === await sha256(
+              "resposta:" + slug(dados.opcoes[Number(indice)] || ""));
         if (tipo === "quiz") { V.meu.quizSemana = dados.semana; V.meu.quizAcertou = acertou; }
         else { V.meu.quemSemana = dados.semana; V.meu.quemAcertou = acertou; }
         if (acertou) {
@@ -2651,7 +2871,9 @@
       "medalha-resgatar": async () => {
         const codigo = (tela.querySelector("#v27-medalha-codigo").value || "")
           .trim().toUpperCase();
-        const medalha = (V.estado.medalhasCodigos || {})[codigo];
+        const medalha = (V.estado.medalhasCodigos || {})[codigo]
+          || (V.estado.medalhasHashes || {})[
+              await sha256("medalha:" + codigo)];
         if (!codigo || !medalha) { toast("Código não encontrado. Confira com o líder."); return; }
         if (V.meu.medalhas.includes(medalha.titulo)) {
           toast("Você já tem essa medalha."); return;
@@ -2729,9 +2951,7 @@
     abrirTela("perfil", carregandoHtml("Meu perfil"));
     await carregar();
     const nivel = nivelDe(V.meu.pontos || 0);
-    const minhaPresenca = Object.values(V.estado.presencas || {})
-      .find(p => norm(p.nome) === norm(meuNome()));
-    const diasPresenca = minhaPresenca ? minhaPresenca.dias || [] : [];
+    const diasPresenca = meusDiasPresenca();
     const tabela = rankingPontos();
     abrirTela("perfil", cabecalho(icone("badge") + "Perfil do jogador",
         "Pontos, nível, medalhas e presenças")
@@ -3189,7 +3409,10 @@
     await carregar();
     await carregarRankingRegioes(true).catch(() => {});
     const { mes, itens } = rankingDoMes();
-    const mesISO = mesAtualISO(); const totalMinha = Object.values(V.estado.presencas || {}).reduce((s,dias)=>s+(Array.isArray(dias)?dias.filter(d=>String(d).startsWith(mesISO)).length:0),0);
+    const mesISO = mesAtualISO();
+    const totalMinha = (V.agregados && V.agregados.mes === mesISO
+        && V.agregados.presencasMes)
+      || rankingPresenca(true).reduce((soma, p) => soma + p.qtd, 0);
     const pontosMinha = rankingPontos()
       .reduce((s, u) => s + (u.pontos || 0), 0);
     const minhaPublicada = itens.find(r => r.regiaoId === regiaoId());
@@ -3488,9 +3711,7 @@
       juntar(h.ts, { convite: icone("group"), treino: icone("sprint"), torcida: icone("photo_camera"),
         pontos: icone("star"), presenca: icone("check_circle") }[h.tipo] || icone("history"), h.texto);
     }
-    const minhaPresenca = Object.values(V.estado.presencas || {})
-      .find(p => norm(p.nome) === norm(meuNome()));
-    for (const dia of (minhaPresenca && minhaPresenca.dias) || []) {
+    for (const dia of meusDiasPresenca()) {
       juntar(Date.parse(dia + "T12:00:00"), icone("check_circle"),
         "Presença registrada em " + dataBR(dia));
     }
@@ -3548,8 +3769,7 @@
     await carregar();
     const nivel = nivelDe(V.meu.pontos || 0);
     const itens = itensHistorico();
-    const minhaPresenca = Object.values(V.estado.presencas || {})
-      .find(p => norm(p.nome) === norm(meuNome()));
+    const minhaPresenca = { dias: meusDiasPresenca() };
     abrirTela("historico", cabecalho(icone("history") + "Meu histórico",
         "Tudo que você já fez no Esportes FJU")
       + `<div class="cartao"><h2>${esc(meuNome())}</h2>
