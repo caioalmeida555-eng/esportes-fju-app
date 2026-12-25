@@ -127,6 +127,8 @@ img{max-width:100%}
 
 /* ---------- listas / adm ---------- */
 .linha-item{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #eef3ee}
+.escudo-time{border-radius:16px;object-fit:contain;background:#fff;flex:none;border:1px solid #e3eee5}
+.escudo-time.sem{display:flex;align-items:center;justify-content:center;background:var(--circulo);color:var(--verde-escuro);font-weight:800}
 .linha-item:last-child{border-bottom:none}
 .linha-item .cresce{flex:1;min-width:0}
 .linha-item .mini{color:var(--cinza);font-size:13px}
