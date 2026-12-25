@@ -1492,6 +1492,7 @@ async function carregarTimesDoGenero(modalidade, genero) {
           const lotado = (t.membros || 1) >= vagas;
           const meu = S.user && t.criadoPorUid === S.user.uid;
           return `<div class="linha-item">
+            ${escudoTimeHtml(t, 56)}
             <div class="cresce"><strong>${esc(t.nomeTime)}</strong>
               <div class="mini">Capitão: ${esc(t.capitaoNome || "")} • ${t.membros || 1} de ${vagas} vagas${meu ? " • você é o capitão" : ""}</div></div>
             ${meu ? `<button class="btn pequeno" data-gerenciar-time="${esc(t._id)}">Gerenciar meu time</button>`
@@ -1627,6 +1628,10 @@ function telaCapitao(modalidade, genero) {
       <div id="cap-cidade"></div>
       <label class="rotulo" for="cap-whats">WhatsApp válido</label>
       <input class="campo" id="cap-whats" placeholder="(83) 9 9999-9999" inputmode="tel" autocomplete="tel">
+      <label class="rotulo">Escudo do time (opcional)</label>
+      <p class="sub">Aparece na lista de times da modalidade. Pode colocar agora ou depois, em Gerenciar meu time.</p>
+      <div id="cap-escudo-previa"></div>
+      <button class="btn branco" id="cap-escudo" type="button">Colocar escudo do time</button>
       <p class="erro-txt" id="cap-erro" hidden></p>
       <button class="btn" id="cap-criar">Criar time e me inscrever</button>
       <button class="btn branco" id="cap-voltar">Voltar</button>
@@ -1634,6 +1639,13 @@ function telaCapitao(modalidade, genero) {
     <div id="cap-times-genero"><div class="carregando">Procurando times ${rotuloGenero(genero).toLowerCase()}s de ${esc(modalidade)}…</div></div>`;
   const seletor = seletorCidade(S.perfil.regiaoNome);
   $("#cap-cidade").appendChild(seletor.el);
+  let escudoNovo = "";
+  $("#cap-escudo").onclick = () => escolherEscudo(base64 => {
+    escudoNovo = base64;
+    $("#cap-escudo-previa").innerHTML = escudoTimeHtml({ escudo: base64, nomeTime: "Seu time" }, 72);
+    $("#cap-escudo").textContent = "Trocar escudo do time";
+    toast("Escudo escolhido! Ele entra quando você criar o time.");
+  });
   $("#cap-voltar").onclick = () => voltarSite() || telaInicio();
   carregarTimesDoGenero(modalidade, genero);
   $("#cap-criar").onclick = async ev => {
@@ -1661,9 +1673,11 @@ function telaCapitao(modalidade, genero) {
       { tipo: "set", path: `regioes/${regiaoId}/times/${codigo}`, dados: {
           modalidade, genero, nomeTime, regiaoNome: seletor.valor,
           capitao: { nome, idade, igreja: "", whats: whatsappFormatado(whats) },
-          jogadores: [], vagas, criadoPorUid: S.user.uid, criadoEm: agora, atualizadoEm: agora } },
+          jogadores: [], vagas, criadoPorUid: S.user.uid, criadoEm: agora, atualizadoEm: agora,
+          ...(escudoNovo ? { escudo: escudoNovo } : {}) } },
       { tipo: "set", path: `regioes/${regiaoId}/timesPublicos/${codigo}`, dados: {
-          modalidade, genero, nomeTime, capitaoNome: nome, membros: 1, vagas, criadoPorUid: S.user.uid, atualizadoEm: agora } },
+          modalidade, genero, nomeTime, capitaoNome: nome, membros: 1, vagas, criadoPorUid: S.user.uid, atualizadoEm: agora,
+          ...(escudoNovo ? { escudo: escudoNovo } : {}) } },
     ];
     try {
       await dbBatch(ops);
@@ -1735,6 +1749,7 @@ async function telaJogador(codigo) {
   tela.innerHTML = `
     ${faixa(pub.nomeTime, pub.modalidade + " — " + rotuloGenero(generoDe(pub)) + " • capitão " + (pub.capitaoNome || ""))}
     <div class="cartao">
+      <div class="linha-item">${escudoTimeHtml(pub, 72)}<div class="cresce"><strong>${esc(pub.nomeTime)}</strong><div class="mini">Capitão: ${esc(pub.capitaoNome || "")}</div></div></div>
       <p class="sub"><strong>${pub.membros || 1} de ${vagas}</strong> vagas preenchidas, contando os reservas.</p>
       ${lotado ? `<p class="erro-txt">Este time já lotou.</p>` : `
       <label class="rotulo" for="jog-nome">Seu nome</label>
@@ -1883,7 +1898,9 @@ async function telaGerenciarTime(codigo) {
     ${faixa("Gerenciar meu time", time.nomeTime + " • " + time.modalidade
       + " — " + rotuloGenero(generoDe(time)))}
     <div class="cartao">
-      <h2>${esc(time.nomeTime)}</h2>
+      <div class="linha-item">${escudoTimeHtml(time, 72)}<div class="cresce"><h2 style="margin:0">${esc(time.nomeTime)}</h2></div></div>
+      <button class="btn branco" id="ger-escudo">${time.escudo ? "Trocar escudo do time" : "Colocar escudo do time"}</button>
+      ${time.escudo ? `<button class="btn branco perigo" id="ger-sem-escudo">Remover escudo</button>` : ""}
       <p class="sub">Capitão: ${esc(time.capitao && time.capitao.nome)} • código ${esc(codigo)}
         • ${1 + jogadores.length} de ${time.vagas || vagasDe(time.modalidade)} vagas</p>
       ${jogadores.length ? `<p class="sub"><strong>Jogadores que já entraram</strong></p>`
@@ -1902,6 +1919,15 @@ async function telaGerenciarTime(codigo) {
   tela.querySelectorAll("[data-remover-jogador]").forEach(b =>
     b.onclick = () => removerJogadorSite(time, Number(b.dataset.removerJogador),
       () => telaGerenciarTime(codigo)));
+  $("#ger-escudo").onclick = () => escolherEscudo(async base64 => {
+    try { await salvarEscudoTime(codigo, base64); toast("Escudo do time guardado!"); telaGerenciarTime(codigo); }
+    catch (e) { registrarErro("escudoTime", "guardar escudo: " + (e.message || e)); toast("Não consegui guardar o escudo. Confira a internet e tente de novo."); }
+  });
+  const btnSemEscudo = $("#ger-sem-escudo");
+  if (btnSemEscudo) btnSemEscudo.onclick = async () => {
+    try { await salvarEscudoTime(codigo, ""); toast("Escudo removido."); telaGerenciarTime(codigo); }
+    catch (e) { toast("Não consegui remover o escudo. Tente de novo."); }
+  };
   $("#ger-excluir").onclick = () => excluirTimeSite(time, telaInicio);
   $("#ger-voltar").onclick = () => voltarSite() || telaInicio();
   window.scrollTo(0, 0);
@@ -2017,6 +2043,61 @@ function telaCodigoDono() {
     }
     fecharModal(); telaDono();
   };
+}
+
+/* ---------------- escudo do time (capitão) ----------------
+   Imagem comprimida 256x256 JPEG leve (~dezenas de KB, LEVE no
+   servidor grátis), guardada em times.escudo + timesPublicos.escudo
+   para aparecer na lista de times da modalidade para todo mundo. */
+function escudoTimeHtml(t, tam) {
+  tam = tam || 56;
+  if (t && t.escudo) return `<img class="escudo-time" style="width:${tam}px;height:${tam}px" src="data:image/jpeg;base64,${t.escudo}" alt="Escudo do time ${esc(t.nomeTime || "")}">`;
+  const inicial = esc(((t && t.nomeTime) || "?").trim()[0].toUpperCase());
+  return `<span class="escudo-time sem" style="width:${tam}px;height:${tam}px;font-size:${Math.round(tam * 0.42)}px">${inicial}</span>`;
+}
+function comprimirEscudo(arquivo) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(arquivo);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const escala = Math.min(256 / img.width, 256 / img.height);
+      const w = Math.max(1, Math.round(img.width * escala));
+      const h = Math.max(1, Math.round(img.height * escala));
+      const canvas = document.createElement("canvas");
+      canvas.width = 256; canvas.height = 256;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, 256, 256);
+      ctx.drawImage(img, (256 - w) / 2, (256 - h) / 2, w, h);
+      let qualidade = 0.82, dataUrl = canvas.toDataURL("image/jpeg", qualidade);
+      while (dataUrl.length > 60000 && qualidade > 0.4) {
+        qualidade -= 0.1;
+        dataUrl = canvas.toDataURL("image/jpeg", qualidade);
+      }
+      resolve(dataUrl.split(",")[1]);
+    };
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+function escolherEscudo(aoEscolher) {
+  const input = document.createElement("input");
+  input.type = "file"; input.accept = "image/*";
+  input.onchange = async () => {
+    if (!input.files[0]) return;
+    try { aoEscolher(await comprimirEscudo(input.files[0])); }
+    catch (e) { registrarErro(S.telaAtual, "escudo do time: " + (e.message || e)); toast("Não consegui ler essa imagem."); }
+  };
+  input.click();
+}
+async function salvarEscudoTime(codigo, base64) {
+  const agora = Date.now();
+  await dbBatch([
+    { tipo: "update", path: `regioes/${S.perfil.regiaoId}/times/${codigo}`,
+      dados: { escudo: base64, atualizadoEm: agora } },
+    { tipo: "update", path: `regioes/${S.perfil.regiaoId}/timesPublicos/${codigo}`,
+      dados: { escudo: base64, atualizadoEm: agora } },
+  ]);
 }
 
 /* ---------------- imagens: compressão no navegador ---------------- */
