@@ -1370,13 +1370,15 @@
   function itemEventoHtml(ev, tipo) {
     const quero = (V.meu.queroIr || []).includes(ev.id);
     const titulo = tipo === "amistoso"
-      ? "Amistoso contra " + (ev.regiaoAdversaria || "outra região") : ev.titulo;
+      ? (ev.regiaoA && ev.regiaoB ? ev.regiaoA + " × " + ev.regiaoB
+        : "Amistoso contra " + (ev.regiaoAdversaria || "outra região")) : ev.titulo;
     return `<div class="v27-item">${caixaData(ev.data)}
       <div class="cresce"><strong>${esc(titulo)}</strong>
-        <div class="mini">${esc([ev.modalidade, ev.hora, ev.local].filter(Boolean).join(" • "))}</div>
+        <div class="mini">${esc([ev.modalidade, ev.hora, ev.quando, ev.local, ev.status].filter(Boolean).join(" • "))}</div>
         ${tipo === "treino" ? `<div class="mini">${icone("sprint")} Treino — convite aberto</div>` : ""}
         ${tipo === "amistoso" && ev.placarA !== null && ev.placarA !== undefined
-          ? `<div class="mini">Placar: ${esc(ev.placarA)} x ${esc(ev.placarB)}</div>` : ""}
+          ? `<div class="mini">Placar: ${esc(ev.placarA)} x ${esc(ev.placarB)}</div>`
+          : ev.placar ? `<div class="mini">Placar: ${esc(ev.placar)}</div>` : ""}
       </div>
       <button type="button" class="btn pequeno ${quero ? "" : "claro"}"
         data-v27-quero="${esc(ev.id)}">${quero ? icone("check_circle") + " Vou!" : "Quero ir"}</button></div>`;
@@ -1858,7 +1860,7 @@
   }
 
   /* ---------------- eventos, treinos, amistosos, espera ---------------- */
-  function formEvento(tipo, item) {
+  function formEvento(tipo, item, voltarAdmin) {
     if (!ehAdmin()) { toast("Só líder/ADM pode alterar isso."); return; }
     const ehAmistoso = tipo === "amistoso";
     formV27((item ? "Editar " : "Novo ") + tipo, [
@@ -1885,7 +1887,7 @@
       const lista = V.estado[tipo === "evento" ? "eventos" : tipo === "treino" ? "treinos" : "amistosos"];
       if (item) Object.assign(item, v);
       else lista.push(Object.assign({ id: novoId(tipo[0]) }, v));
-      if (await salvarEstado()) { toast("Salvo!"); telaEventos(); }
+      if (await salvarEstado()) { toast("Salvo!"); if (voltarAdmin) telaAdminV27(); else telaEventos(); }
     });
   }
   async function telaEventos() {
@@ -1897,11 +1899,15 @@
     const eventos = ordenar(V.estado.eventos);
     const treinos = ordenar(V.estado.treinos);
     const amistosos = ordenar(V.estado.amistosos);
+    /* Desafiar outra região é da liderança: na tela pública o
+       amistoso marcado só aparece com "Quero ir"; propor/editar/
+       excluir fica na área do líder/ADM (Organizar as Novidades). */
     const secao = (titulo, lista, tipo, vazio) => `<div class="cartao"><h2>${titulo}</h2>`
       + (lista.length ? lista.map(ev =>
-          itemEventoHtml(ev, tipo) + botoesAdminItem(tipo + "-editar", tipo + "-excluir", ev.id)).join("")
+          itemEventoHtml(ev, tipo) + (tipo === "amistoso" ? ""
+            : botoesAdminItem(tipo + "-editar", tipo + "-excluir", ev.id))).join("")
         : `<p class="sub">${vazio}</p>`)
-      + botaoNovoAdmin(tipo + "-novo", "Adicionar " + tipo) + `</div>`;
+      + (tipo === "amistoso" ? "" : botaoNovoAdmin(tipo + "-novo", "Adicionar " + tipo)) + `</div>`;
     abrirTela("eventos", cabecalho(icone("calendar_month") + "Eventos da região",
         "Calendário, treinos e amistosos — toque em Quero ir")
       + htmlContagem()
@@ -4191,6 +4197,15 @@
              <button class="btn pequeno claro" data-v27-ir="presenca">Presença</button>
              <button class="btn pequeno claro" data-v27-ir="eventos">Eventos/espera</button>
            </div></div>`
+      + `<div class="cartao"><h2>${icone("handshake")} Desafio/amistoso entre regiões</h2>
+           <p class="sub">Propor, editar e excluir amistoso é só aqui, na área do
+             líder/ADM. Para o público, o amistoso marcado aparece em Eventos
+             só para ver e tocar em "Quero ir".</p>`
+      + ((V.estado.amistosos || []).length ? (V.estado.amistosos || []).map(ev =>
+          itemEventoHtml(ev, "amistoso")
+          + botoesAdminItem("amistoso-editar", "amistoso-excluir", ev.id)).join("")
+        : `<p class="sub">Nenhum amistoso marcado ainda.</p>`)
+      + botaoNovoAdmin("amistoso-novo", "Propor amistoso") + `</div>`
       + `<div class="cartao"><h2>${icone("menu_book")} Versículo do dia (automático) e roleta</h2>
            <p class="sub">O versículo do dia muda sozinho pela data, girando
              entre os versículos da região (com lista embutida de reserva).
@@ -4237,7 +4252,15 @@
              60 dias, recados do mural com mais de 90 dias e recalcula os
              totais (agregados) da região.</p></div>`);
     ligarAtalhos(tela);
+    ligarQueroIr(tela, telaAdminV27);
     ligarAcoes({
+      "amistoso-novo": () => formEvento("amistoso", null, true),
+      "amistoso-editar": id => formEvento("amistoso",
+        (V.estado.amistosos || []).find(x => x.id === id), true),
+      "amistoso-excluir": id => confirmarExcluir("amistoso", async () => {
+        V.estado.amistosos = (V.estado.amistosos || []).filter(x => x.id !== id);
+        if (await salvarEstado()) telaAdminV27();
+      }),
       "versiculo": () => formV27("Versículos da região (dia automático + roleta)", [
         { id: "texto", rotulo: "Versículo em destaque da região", tipo: "textarea", linhas: 2,
           valor: V.estado.versiculo && V.estado.versiculo.texto },
@@ -4382,7 +4405,7 @@
                 .sort((a, b) => String(a.data).localeCompare(String(b.data)))
                 .map(ev => `<div class="v27-item">${caixaData(ev.data)}
                   <div class="cresce"><strong>${esc(ev.titulo)}</strong>
-                  <div class="mini">${esc([ev.modalidade, ev.hora, ev.local].filter(Boolean).join(" • "))}</div></div></div>`).join("")
+                  <div class="mini">${esc([ev.modalidade, ev.hora, ev.quando, ev.local, ev.status].filter(Boolean).join(" • "))}</div></div></div>`).join("")
             : `<p class="sub">Nenhum evento marcado ainda.</p>`)
           + `</div>`
           + `<div class="cartao"><h2>${icone("sports_soccer")} Resultados recentes</h2>`
