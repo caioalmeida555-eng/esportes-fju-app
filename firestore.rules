@@ -331,6 +331,14 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['jogadores', 'atualizadoEm'])
           && request.resource.data.jogadores.size() == resource.data.jogadores.size() - 1;
+        // v2.13: capitão coloca/troca/remove o escudo do próprio time
+        // (imagem comprimida 256x256, base64 leve, teto 90 mil chars).
+        allow update: if logado()
+          && resource.data.get('individual', false) != true
+          && resource.data.criadoPorUid == uid()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['escudo', 'atualizadoEm'])
+          && textoOk(request.resource.data.escudo, 90000);
         allow update, delete: if podeAdministrar(regiaoId);
         // v2.10: capitão exclui o próprio time inteiro (duplicado ou
         // desistiu); inscrição individual, a própria pessoa exclui a dela.
@@ -499,6 +507,15 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo))
           && get(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo)).data.criadoPorUid == uid();
         allow delete: if logado()
+          && exists(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo))
+          && get(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo)).data.criadoPorUid == uid();
+        // v2.13: capitão atualiza só o escudo do resumo público do
+        // próprio time (confere pelo documento completo, como acima).
+        allow update: if logado()
+          && resource.data.get('individual', false) != true
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['escudo', 'atualizadoEm'])
+          && textoOk(request.resource.data.escudo, 90000)
           && exists(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo))
           && get(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo)).data.criadoPorUid == uid();
         allow update, delete: if podeAdministrar(regiaoId);
