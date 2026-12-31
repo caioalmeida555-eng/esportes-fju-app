@@ -27,6 +27,42 @@ export function tituloRecado(nomeRegiao) {
   return nomeRegiao ? `Recado do líder — ${nomeRegiao}` : "Recado do líder — Esportes FJU";
 }
 
+/* Melhoria 5: próximos da lista de espera a avisar quando abre vaga.
+   Fila da modalidade/gênero em ordem de entrada (ts); quem já foi
+   avisado há menos de 24h segura 1 vaga livre (não avisa de novo nem
+   passa a vez); avisa no máximo o número de vagas livres. Entrada
+   sem uid (manual/antiga) não recebe push — segura a vez do mesmo
+   jeito, e o aviso dentro do app/site continua valendo p/ ela. */
+export const AVISO_VAGA_COOLDOWN_MS = 24 * 3600e3;
+export function normTexto(t) {
+  return String(t || "").trim().toLowerCase().normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
+}
+export function slugTexto(t) {
+  return normTexto(t).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+export function proximosDaEspera(espera, modalidade, genero, vagasLivres, agora) {
+  const fila = (Array.isArray(espera) ? espera : [])
+    .filter(e => e && normTexto(e.modalidade) === normTexto(modalidade)
+      && normTexto(e.genero || "masculino") === normTexto(genero || "masculino"))
+    .slice()
+    .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+  const avisar = [];
+  let livres = Math.max(0, Math.floor(vagasLivres) || 0);
+  for (const entrada of fila) {
+    if (livres <= 0) break;
+    const avisadoEm = Number(entrada.avisoVagaEm) || 0;
+    if (avisadoEm && agora - avisadoEm < AVISO_VAGA_COOLDOWN_MS) {
+      livres--; /* vaga segurada p/ quem já foi avisado */
+      continue;
+    }
+    if (!entrada.uid) { livres--; continue; } /* sem conta: sem push */
+    avisar.push(entrada);
+    livres--;
+  }
+  return avisar;
+}
+
 export function tituloRecadoAdm(nomeRegiao, nomeAdm) {
   const quem = nomeAdm ? `ADM • ${String(nomeAdm).trim().slice(0, 120)}` : "ADM";
   return nomeRegiao ? `Recado do ${quem} — ${nomeRegiao}` : `Recado do ${quem} — Esportes FJU`;
@@ -39,11 +75,15 @@ const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
 // falha geral (ler assinaturas/tokens, FCM) sobe como exceção para quem
 // chama NÃO marcar o recado como visto e tentar de novo depois.
 async function enviarRecado({ db, webpush, messaging, regiaoId, tipo,
-                              tituloSite, tituloApp, texto, ts, log }) {
+                              tituloSite, tituloApp, texto, ts, log,
+                              uidAlvo }) {
   let enviadasSite = 0, enviadasApp = 0, removidas = 0;
+  // recado vai p/ a região inteira; aviso de vaga, só p/ a pessoa
+  const campoDestino = uidAlvo ? "uid" : "regiaoId";
+  const valorDestino = uidAlvo || regiaoId;
   // ---- site (Web Push) ----
   const assinaturas = await db.collection("assinaturasPush")
-    .where("regiaoId", "==", regiaoId).get();
+    .where(campoDestino, "==", valorDestino).get();
   const payload = JSON.stringify({
     titulo: tituloSite,
     corpo: String(texto).slice(0, 180),
@@ -65,7 +105,7 @@ async function enviarRecado({ db, webpush, messaging, regiaoId, tipo,
   }
   // ---- aplicativo (FCM, só dados: o app mostra com a logo) ----
   const tokens = await db.collection("tokensApp")
-    .where("regiaoId", "==", regiaoId).get();
+    .where(campoDestino, "==", valorDestino).get();
   const docsValidos = tokens.docs.filter((t) => t.data().token);
   for (let i = 0; i < docsValidos.length; i += 500) {
     const lote = docsValidos.slice(i, i + 500);
@@ -127,9 +167,24 @@ export async function processarFila({ db, webpush, messaging, estado, log }) {
   // agrupa por região+tipo; item inválido (sem região ou tipo errado)
   // é apagado para não travar a fila para sempre
   const grupos = new Map();
+  const gruposVaga = new Map();
   for (const doc of fila.docs) {
     const item = doc.data() || {};
     const regiaoId = String(item.regiaoId || "").trim();
+    if (item.tipo === "vaga") {
+      const modalidade = String(item.modalidade || "").trim();
+      const genero = item.genero === "feminino" ? "feminino" : "masculino";
+      if (!regiaoId || !modalidade) {
+        await doc.ref.delete(); filaApagada++;
+        log(`Fila: aviso de vaga inválido apagado (regiaoId="${regiaoId}").`);
+        continue;
+      }
+      const chaveVaga = `${regiaoId}|${slugTexto(modalidade)}|${genero}`;
+      if (!gruposVaga.has(chaveVaga))
+        gruposVaga.set(chaveVaga, { regiaoId, modalidade, genero, docs: [] });
+      gruposVaga.get(chaveVaga).docs.push(doc);
+      continue;
+    }
     const tipo = item.tipo === "adm" ? "adm"
       : item.tipo === "lider" ? "lider" : "";
     if (!regiaoId || !tipo) {
@@ -140,6 +195,75 @@ export async function processarFila({ db, webpush, messaging, estado, log }) {
     const chave = `${regiaoId}|${tipo}`;
     if (!grupos.has(chave)) grupos.set(chave, { regiaoId, tipo, docs: [] });
     grupos.get(chave).docs.push(doc);
+  }
+
+  /* Melhoria 5: aviso de vaga p/ o próximo da lista de espera.
+     Confere na central (lista da liderança + contador): sem vaga
+     aberta, sem próximo com conta ou já avisado há <24h, apaga o
+     pedido sem enviar — pedido forjado não vira spam. Avisando,
+     marca avisoVagaEm na lista e grava v27/aviso_{uid} p/ o aviso
+     dentro do app/site ao abrir. Ninguém é inscrito automaticamente:
+     a pessoa confirma se inscrevendo. */
+  for (const grupo of gruposVaga.values()) {
+    const apagarGrupo = async () => {
+      for (const doc of grupo.docs) { await doc.ref.delete(); filaApagada++; }
+    };
+    try {
+      const snapLid = await db.doc(
+        `regioes/${grupo.regiaoId}/v27/lideranca`).get();
+      const lid = snapLid.exists ? snapLid.data() : null;
+      let espera = [];
+      try { espera = JSON.parse((lid && lid.json) || "{}").espera || []; }
+      catch (e) { espera = []; }
+      const chaveContador = slugTexto(grupo.modalidade) + "_" + grupo.genero;
+      const snapCont = await db.doc(
+        `regioes/${grupo.regiaoId}/contadores/${chaveContador}`).get();
+      const contador = snapCont.exists ? snapCont.data() : null;
+      const vagasLivres = contador
+        ? (Number(contador.vagas) || 0) - (Number(contador.total) || 0) : 0;
+      const agora = Date.now();
+      const avisar = proximosDaEspera(espera, grupo.modalidade,
+        grupo.genero, vagasLivres, agora);
+      if (!avisar.length) {
+        await apagarGrupo();
+        log(`Fila: vaga ${grupo.modalidade}/${grupo.genero} em `
+          + `${grupo.regiaoId} sem próximo p/ avisar `
+          + `(vagas livres=${vagasLivres}); pedido apagado sem enviar.`);
+        continue;
+      }
+      for (const entrada of avisar) {
+        const envio = await enviarRecado({
+          db, webpush, messaging, log,
+          regiaoId: grupo.regiaoId, tipo: "vaga", uidAlvo: entrada.uid,
+          tituloSite: "Abriu vaga na lista de espera — Esportes FJU",
+          tituloApp: "Abriu vaga na lista de espera!",
+          texto: "É a sua vez em " + grupo.modalidade
+            + ": confirme se inscrevendo na modalidade (a vaga não"
+            + " fica guardada sozinha).",
+          ts: agora
+        });
+        enviadasSite += envio.enviadasSite;
+        enviadasApp += envio.enviadasApp;
+        removidas += envio.removidas;
+        entrada.avisoVagaEm = agora;
+        await db.doc(`regioes/${grupo.regiaoId}/v27/aviso_${entrada.uid}`)
+          .set({ json: JSON.stringify({ modalidade: grupo.modalidade,
+              genero: grupo.genero, avisoVagaEm: agora }),
+            atualizadoEm: agora });
+      }
+      /* marca na lista da liderança (preserva o resto do documento) */
+      const lidJson = JSON.parse((lid && lid.json) || "{}");
+      lidJson.espera = espera;
+      await db.doc(`regioes/${grupo.regiaoId}/v27/lideranca`)
+        .set({ json: JSON.stringify(lidJson), atualizadoEm: agora });
+      await apagarGrupo();
+      log(`Fila: vaga ${grupo.modalidade}/${grupo.genero} em `
+        + `${grupo.regiaoId}: ${avisar.length} pessoa(s) avisada(s) `
+        + `da lista de espera.`);
+    } catch (e) {
+      log(`Fila: falha ao avisar vaga ${grupo.modalidade} em `
+        + `${grupo.regiaoId} (${e.message}); item fica na fila.`);
+    }
   }
 
   const regioesLidas = new Map(); // regiaoId -> dados ou null
@@ -223,8 +347,9 @@ async function principal() {
     };
     // Banco falso: fila com itens apagáveis, regiões contando leituras,
     // 1 assinatura do site e 1 token do app por região.
-    const bancoFalso = (filaItens, regioes) => {
+    const bancoFalso = (filaItens, regioes, docsExtras) => {
       const contagem = { leiturasRegiao: 0 };
+      const extras = docsExtras || {};
       const filaDocs = filaItens.map((item, i) => ({
         id: `f${i}`, data: () => item, apagado: false,
         ref: { delete: async function () { this.dono.apagado = true; } }
@@ -244,11 +369,17 @@ async function principal() {
           : { where: () => ({ get: async () => docs(nome === "assinaturasPush"
                 ? [{ id: "a1", endpoint: "https://exemplo.invalid/push", chaves: {} }]
                 : [{ id: "t1", token: "token-falso" }]) }) },
-        doc: (caminho) => ({ get: async () => {
-          contagem.leiturasRegiao++;
-          const dados = regioes[caminho.replace("regioes/", "")];
-          return { exists: !!dados, data: () => dados };
-        } })
+        doc: (caminho) => ({
+          get: async () => {
+            if (caminho in extras)
+              return { exists: !!extras[caminho],
+                data: () => extras[caminho] };
+            contagem.leiturasRegiao++;
+            const dados = regioes[caminho.replace("regioes/", "")];
+            return { exists: !!dados, data: () => dados };
+          },
+          set: async (dados) => { extras[caminho] = dados; }
+        })
       };
       return { db, filaDocs, contagem };
     };
@@ -333,6 +464,70 @@ async function principal() {
     const r6 = await processar(b6, { vistos: {}, vistosAdm: {} }, naoEnviar);
     exigir(b6.filaDocs.every((d) => d.apagado) && r6.estadoMudou === false,
       "item de região inexistente/inválido não foi apagado");
+
+    // 7) melhoria 5: vaga aberta avisa só o próximo com conta, marca
+    // avisoVagaEm + aviso_{uid}; sem vaga livre, apaga sem enviar.
+    const agoraTeste = Date.now();
+    const esperaTeste = [
+      { id: "e1", nome: "Ana", uid: "uid-ana", modalidade: "Futsal",
+        genero: "feminino", ts: agoraTeste - 3000 },
+      { id: "e2", nome: "Bia", uid: "uid-bia", modalidade: "Futsal",
+        genero: "feminino", ts: agoraTeste - 2000 },
+      { id: "e3", nome: "Cris", modalidade: "Futsal",
+        genero: "feminino", ts: agoraTeste - 1000 }
+    ];
+    const extras7 = {
+      "regioes/alhandra/v27/lideranca": {
+        json: JSON.stringify({ espera: esperaTeste }), atualizadoEm: 1 },
+      "regioes/alhandra/contadores/futsal_feminino":
+        { total: 11, vagas: 12, atualizadoEm: 1 }
+    };
+    const b7 = bancoFalso(
+      [{ regiaoId: "alhandra", tipo: "vaga", modalidade: "Futsal",
+         genero: "feminino", criadoEm: 1 }],
+      regiaoTeste, extras7);
+    const payloads7 = [];
+    const servicos7 = {
+      webpush: { sendNotification: async (a, payload) => {
+        payloads7.push(JSON.parse(payload)); } },
+      messaging: { sendEachForMulticast: async () => {
+        return { successCount: 1, responses: [{}] }; } }
+    };
+    const r7 = await processar(b7, { vistos: {}, vistosAdm: {} }, servicos7);
+    exigir(r7.enviadasSite === 1 && payloads7[0].tipo === "vaga"
+        && payloads7[0].corpo.includes("Futsal"),
+      "vaga não avisou só o próximo da espera");
+    const esperaDepois = JSON.parse(
+      extras7["regioes/alhandra/v27/lideranca"].json).espera;
+    exigir(esperaDepois[0].avisoVagaEm > 0
+        && !esperaDepois[1].avisoVagaEm
+        && !!extras7["regioes/alhandra/v27/aviso_uid-ana"]
+        && b7.filaDocs.every((d) => d.apagado),
+      "vaga não marcou avisoVagaEm/aviso_{uid} ou não apagou a fila");
+    // de novo com a mesma vaga: Ana já avisada segura a vaga, ninguém
+    // mais é avisado (cooldown) e o pedido é apagado sem enviar
+    const b7b = bancoFalso(
+      [{ regiaoId: "alhandra", tipo: "vaga", modalidade: "Futsal",
+         genero: "feminino", criadoEm: 2 }],
+      regiaoTeste, extras7);
+    const r7b = await processar(b7b, { vistos: {}, vistosAdm: {} }, naoEnviar);
+    exigir(r7b.enviadasSite === 0 && b7b.filaDocs.every((d) => d.apagado),
+      "vaga repetida avisou de novo dentro do cooldown");
+    // sem vaga livre (contador cheio): apaga sem enviar
+    extras7["regioes/alhandra/contadores/futsal_feminino"] =
+      { total: 12, vagas: 12, atualizadoEm: 1 };
+    const lidSemAviso = JSON.parse(
+      extras7["regioes/alhandra/v27/lideranca"].json);
+    lidSemAviso.espera.forEach((e) => delete e.avisoVagaEm);
+    extras7["regioes/alhandra/v27/lideranca"] =
+      { json: JSON.stringify(lidSemAviso), atualizadoEm: 1 };
+    const b7c = bancoFalso(
+      [{ regiaoId: "alhandra", tipo: "vaga", modalidade: "Futsal",
+         genero: "feminino", criadoEm: 3 }],
+      regiaoTeste, extras7);
+    const r7c = await processar(b7c, { vistos: {}, vistosAdm: {} }, naoEnviar);
+    exigir(r7c.enviadasSite === 0 && b7c.filaDocs.every((d) => d.apagado),
+      "vaga sem lugar livre avisou alguém");
 
     console.log(`Modo seco OK: fila vazia sem ler região nem gravar estado; `
       + `líder+ADM enviados 1x (site=${r2.enviadasSite} app=${r2.enviadasApp}) `
