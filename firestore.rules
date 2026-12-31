@@ -26,12 +26,19 @@ rules_version = '2';
 // v2.11 (modelo exato em CENTRAL.md):
 // - filaPush/{id}: ao postar recado, líder/ADM cria o pedido de push; o
 //   remetente lê só a fila (sem varrer regiões), processa e apaga.
-// - contadores/{modalidadeId}_{genero}: vagas de verdade por modalidade e
-//   gênero — membro só soma +1 sem passar das vagas; baixa -1 só quem
-//   administra, o capitão (removendo jogador/excluindo o time) ou a pessoa
-//   excluindo a própria inscrição individual, tudo no mesmo lote.
-// - Inscrição individual com id determinístico ind_{chave}_{uid} e
-//   capitães/{chave}_{uid} create-only: duplicado não entra.
+// - contadores/{modalidadeId}_{genero}: teto da MODALIDADE/gênero
+//   (individual = vagas; equipe = tamanho do time x 32, um time cheio
+//   não lota a modalidade) — +1 só no lote da inscrição nova de
+//   verdade (contador inexistente nasce nesse lote, total=1); baixa
+//   -N só quem administra, o capitão no lote válido do próprio time
+//   (excluir = -pessoas, remover jogador = -1) ou a pessoa excluindo
+//   a própria inscrição individual.
+// - Inscrição individual com id determinístico ind_{chave}_{uid},
+//   capitaes/{chave}_{uid} e jogadores/{chave}_{uid} create-only:
+//   duplicado, capitão como jogador e dois times na mesma
+//   modalidade/gênero não entram.
+// - conviteHash do líder só em sessoesLider/{uid} (privado), nunca
+//   no documento público da região; ADM lê só o próprio cadastro.
 // - v27/agregados: totais prontos (membro lê, quem administra escreve);
 //   v27/u_{uid} só a própria pessoa (e quem administra, p/ agregar) lê.
 // - ADM só com senhaHash: campo "senha" em texto puro é recusado.
@@ -78,9 +85,19 @@ service cloud.firestore {
     function admDoCadastro(regiaoId, nomeChave) {
       return get(/databases/$(database)/documents/regioes/$(regiaoId)/adms/$(nomeChave)).data;
     }
+    // Melhoria 9: sessão de ADM vale 12 horas da entrada com a senha
+    // (expiraEm; sessão antiga sem expiraEm vale criadoEm + 12h).
+    // Reconferir/abrir NÃO renova: vencida, a regra barra e o
+    // app/site pede a senha de novo.
+    function sessaoAdmValida(regiaoId) {
+      return sessaoAdm(regiaoId).get('expiraEm',
+               sessaoAdm(regiaoId).get('criadoEm', 0) + 43200000)
+             > request.time.toMillis();
+    }
     function ehAdm(regiaoId) {
       return logado()
         && exists(/databases/$(database)/documents/regioes/$(regiaoId)/sessoesAdm/$(uid()))
+        && sessaoAdmValida(regiaoId)
         && exists(/databases/$(database)/documents/regioes/$(regiaoId)/adms/$(sessaoAdm(regiaoId).nomeChave))
         && admDoCadastro(regiaoId, sessaoAdm(regiaoId).nomeChave).ativo == true
         && admDoCadastro(regiaoId, sessaoAdm(regiaoId).nomeChave).senhaHash == sessaoAdm(regiaoId).senhaHash;
@@ -117,18 +134,135 @@ service cloud.firestore {
         && valor.matches('^[a-z0-9]+(-[a-z0-9]+)*$')
         && valor.size() <= 40;
     }
-    // Capitão baixando o contador: só no mesmo lote em que ele remove UM
-    // jogador do próprio time ou exclui o time inteiro (o marcador
-    // capitaes/{chave}_{uid} diz qual é o time dele naquela chave).
-    function capitaoBaixando(regiaoId, chave) {
+    // Modalidades (mesma lista do app/site): nome exibido, vagas
+    // padrão (individual = vagas de inscritos; equipe = tamanho de
+    // UM time com reservas) e se é individual.
+    function modalidadeInfo(modalidadeId) {
+      return {
+        'futebol': {'nome': 'Futebol', 'base': 18, 'individual': false},
+        'futsal': {'nome': 'Futsal', 'base': 12, 'individual': false},
+        'society': {'nome': 'Society', 'base': 12, 'individual': false},
+        'jiu-jitsu': {'nome': 'Jiu-jitsu', 'base': 20, 'individual': true},
+        'bmx': {'nome': 'BMX', 'base': 20, 'individual': true},
+        'volei': {'nome': 'Vôlei', 'base': 12, 'individual': false},
+        'volei-de-praia': {'nome': 'Vôlei de praia', 'base': 4, 'individual': false},
+        'futevolei': {'nome': 'Futevôlei', 'base': 4, 'individual': false},
+        'futemesa': {'nome': 'Futemesa', 'base': 4, 'individual': false},
+        'basquete': {'nome': 'Basquete', 'base': 12, 'individual': false},
+        'handebol': {'nome': 'Handebol', 'base': 14, 'individual': false},
+        'tenis-de-mesa': {'nome': 'Tênis de mesa', 'base': 4, 'individual': true},
+        'xadrez': {'nome': 'Xadrez', 'base': 6, 'individual': true},
+        'dama': {'nome': 'Dama', 'base': 4, 'individual': true},
+        'domino': {'nome': 'Dominó', 'base': 4, 'individual': true},
+        'atletismo': {'nome': 'Atletismo', 'base': 15, 'individual': true},
+        'queimada': {'nome': 'Queimada', 'base': 15, 'individual': false},
+        'cabo-de-guerra': {'nome': 'Cabo de guerra', 'base': 12, 'individual': false},
+        'natacao': {'nome': 'Natação', 'base': 20, 'individual': true},
+        'skate': {'nome': 'Skate', 'base': 20, 'individual': true}
+      }.get(modalidadeId, null);
+    }
+    function modalidadeIdDoNome(nome) {
+      return {
+        'Futebol': 'futebol', 'Futsal': 'futsal', 'Society': 'society',
+        'Jiu-jitsu': 'jiu-jitsu', 'BMX': 'bmx', 'Vôlei': 'volei',
+        'Vôlei de praia': 'volei-de-praia', 'Futevôlei': 'futevolei',
+        'Futemesa': 'futemesa', 'Basquete': 'basquete',
+        'Handebol': 'handebol', 'Tênis de mesa': 'tenis-de-mesa',
+        'Xadrez': 'xadrez', 'Dama': 'dama', 'Dominó': 'domino',
+        'Atletismo': 'atletismo', 'Queimada': 'queimada',
+        'Cabo de guerra': 'cabo-de-guerra', 'Natação': 'natacao',
+        'Skate': 'skate'
+      }.get(nome, '');
+    }
+    // Teto de pessoas da MODALIDADE/gênero no contador, SEPARADO do
+    // tamanho de um time: individual = vagas configuradas (região
+    // ou padrão); equipe = tamanho do time x 32 times — um time
+    // cheio nunca lota a modalidade inteira. 0 = modalidade
+    // desconhecida (contador/marcador recusado).
+    function tetoModalidade(regiaoId, modalidadeId) {
+      let info = modalidadeInfo(modalidadeId);
+      let cfg = info == null
+          || !exists(/databases/$(database)/documents/regioes/$(regiaoId))
+          || !(dadosRegiao(regiaoId).get('vagas', {}) is map)
+        ? 0
+        : dadosRegiao(regiaoId).get('vagas', {}).get(info.nome, 0);
+      let base = cfg is int && cfg >= 1 && cfg <= 40
+        ? cfg
+        : (info == null ? 0 : info.base);
+      return info == null ? 0 : base * (info.individual ? 1 : 32);
+    }
+    // expireAt obrigatório (TTL): timestamp futuro dentro do teto.
+    function expireAtObrigatorioOk(dados, diasMax) {
+      return dados.get('expireAt', null) is timestamp
+        && dados.expireAt > request.time
+        && dados.expireAt <= request.time + duration.value(diasMax, 'd');
+    }
+    // Marcador único novo neste lote (capitaes/ ou jogadores/):
+    // não existia antes e passa a existir depois.
+    function marcadorNovo(regiaoId, colecao, chave) {
       return logado()
-        && exists(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chave + '_' + uid()))
-        && get(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chave + '_' + uid())).data.codigo is string
-        && exists(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(get(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chave + '_' + uid())).data.codigo))
-        && get(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(get(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chave + '_' + uid())).data.codigo)).data.criadoPorUid == uid()
-        && (!existsAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(get(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chave + '_' + uid())).data.codigo))
-            || getAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(get(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chave + '_' + uid())).data.codigo)).data.jogadores.size()
-               == get(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(get(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chave + '_' + uid())).data.codigo)).data.jogadores.size() - 1);
+        && !exists(/databases/$(database)/documents/regioes/$(regiaoId)/$(colecao)/$(chave + '_' + uid()))
+        && existsAfter(/databases/$(database)/documents/regioes/$(regiaoId)/$(colecao)/$(chave + '_' + uid()));
+    }
+    function codigoMarcadorNovo(regiaoId, colecao, chave) {
+      return existsAfter(/databases/$(database)/documents/regioes/$(regiaoId)/$(colecao)/$(chave + '_' + uid()))
+        ? getAfter(/databases/$(database)/documents/regioes/$(regiaoId)/$(colecao)/$(chave + '_' + uid())).data.get('codigo', '')
+        : '';
+    }
+    // Inscrição NOVA de verdade neste lote (é o que autoriza o
+    // contador +1 e a criação do contador): individual nova, time
+    // novo do capitão (marcador + time dele) ou jogador entrando
+    // (marcador + lista do time crescendo com o uid dele no fim).
+    // Contador sozinho, sem inscrição no lote, não sobe.
+    function inscricaoNovaNoLote(regiaoId, chave) {
+      let codCap = codigoMarcadorNovo(regiaoId, 'capitaes', chave);
+      let codJog = codigoMarcadorNovo(regiaoId, 'jogadores', chave);
+      return logado()
+        && tetoModalidade(regiaoId, chave.split('_')[0]) > 0
+        && (
+          (!exists(/databases/$(database)/documents/regioes/$(regiaoId)/times/$('ind_' + chave + '_' + uid()))
+           && existsAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$('ind_' + chave + '_' + uid()))
+           && getAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$('ind_' + chave + '_' + uid())).data.get('criadoPorUid', '') == uid())
+          || (marcadorNovo(regiaoId, 'capitaes', chave)
+              && codCap is string && codCap != ''
+              && existsAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codCap))
+              && getAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codCap)).data.get('criadoPorUid', '') == uid())
+          || (marcadorNovo(regiaoId, 'jogadores', chave)
+              && codJog is string && codJog != ''
+              && existsAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codJog))
+              && (getAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codJog)).data.get('criadoPorUid', '') == uid()
+                  || (exists(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codJog))
+                      && getAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codJog)).data.get('jogadores', []).size()
+                         == get(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codJog)).data.get('jogadores', []).size() + 1
+                      && getAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codJog)).data.get('jogadores', [])[
+                           getAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codJog)).data.get('jogadores', []).size() - 1
+                         ].get('uid', '') == uid())))
+        );
+    }
+    // Chave {modalidadeId}_{genero} de um documento de time/resumo.
+    function chaveDoTime(dados) {
+      return modalidadeIdDoNome(dados.get('modalidade', '')) + '_'
+        + (dados.get('genero', '') == 'feminino'
+             ? 'feminino' : 'masculino');
+    }
+    // Capitão baixando o contador de baixa pessoas: só no mesmo
+    // lote em que exclui o próprio time (baixa até o total de
+    // pessoas dele) ou remove UM jogador dele (baixa 1). O marcador
+    // capitaes/{chave}_{uid} diz qual é o time dele naquela chave.
+    function capitaoBaixando(regiaoId, chave, baixa) {
+      let codigo = exists(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chave + '_' + uid()))
+        ? get(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chave + '_' + uid())).data.get('codigo', '')
+        : '';
+      return logado()
+        && codigo is string && codigo != ''
+        && exists(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo))
+        && get(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo)).data.get('criadoPorUid', '') == uid()
+        && ((!existsAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo))
+             && baixa <= 1 + get(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo)).data.get('jogadores', []).size())
+            || (existsAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo))
+                && baixa == 1
+                && getAfter(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo)).data.get('jogadores', []).size()
+                   == get(/databases/$(database)/documents/regioes/$(regiaoId)/times/$(codigo)).data.get('jogadores', []).size() - 1));
     }
     // Pessoa baixando o contador: só no mesmo lote em que exclui a própria
     // inscrição individual daquela chave (id determinístico).
@@ -219,18 +353,32 @@ service cloud.firestore {
         && request.resource.data.get('qtdBanners', 1) is number
         && request.resource.data.get('qtdBanners', 1) >= 0
         && request.resource.data.get('qtdBanners', 1) <= 10
-        && request.resource.data.get('versaoBanners', 0) is number;
-      // Virar líder com o código de convite de uso único: a região precisa
-      // estar sem líder e o hash do código digitado tem que conferir com o
-      // convite guardado. O código tem 8 caracteres (FJU-XXXXXXXX), então o
-      // hash que passa por aqui não dá para quebrar por força bruta.
+        && request.resource.data.get('versaoBanners', 0) is number
+        // melhoria 6: versão por banner (lista curta de números)
+        && (!('bannersVersoes' in request.resource.data)
+            || (request.resource.data.bannersVersoes is list
+                && request.resource.data.bannersVersoes.size() <= 10));
+      // Virar líder com o código de convite de uso único: a região
+      // precisa estar sem líder e o hash do código digitado — que
+      // vai na sessão privada sessoesLider/{uid}, NUNCA neste
+      // documento público da região — tem que conferir com o
+      // convite guardado. Foto/mensagem do líder antigo são limpas
+      // na troca e nenhum hash fica no documento público.
       allow update: if logado()
         && resource.data.get('liderUid', '') == ''
         && request.resource.data.liderUid == uid()
+        && textoOk(request.resource.data.get('liderNome', ''), 120)
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['liderUid', 'liderNome', 'conviteHash', 'atualizadoEm', 'versao'])
+             .hasOnly(['liderUid', 'liderNome', 'liderFoto',
+                       'mensagem', 'mensagemTs',
+                       'atualizadoEm', 'versao'])
+        && request.resource.data.get('liderFoto', '') == ''
+        && request.resource.data.get('mensagem', '') == ''
+        && request.resource.data.get('mensagemTs', 0) == 0
+        && request.resource.data.get('conviteHash', '') == ''
         && exists(/databases/$(database)/documents/regioes/$(regiaoId)/privado/convite)
-        && request.resource.data.conviteHash
+        && exists(/databases/$(database)/documents/regioes/$(regiaoId)/sessoesLider/$(uid()))
+        && get(/databases/$(database)/documents/regioes/$(regiaoId)/sessoesLider/$(uid())).data.get('conviteHash', '')
              == get(/databases/$(database)/documents/regioes/$(regiaoId)/privado/convite).data.codigoHash;
 
       // Imagens comprimidas dentro da central (sem Cloud Storage):
@@ -261,7 +409,14 @@ service cloud.firestore {
       // que apagar o campo antigo, senão o documento resultante continua
       // com ele e a regra nega; é a migração forçada, ver CENTRAL.md).
       match /adms/{nomeChave} {
-        allow read: if ehDono() || ehLider(regiaoId);
+        // Líder/dono leem a lista; o próprio ADM (sessão viva com
+        // esse nomeChave) lê só o cadastro dele p/ saber se ainda
+        // está ativo — ele já provou a senha ao criar a sessão, e
+        // listagem continua impossível p/ ele.
+        allow read: if ehDono() || ehLider(regiaoId)
+          || (logado()
+              && exists(/databases/$(database)/documents/regioes/$(regiaoId)/sessoesAdm/$(uid()))
+              && sessaoAdm(regiaoId).get('nomeChave', '') == nomeChave);
         allow create, update: if (ehDono() || ehLider(regiaoId))
           && !('senha' in request.resource.data)
           && request.resource.data.keys().hasOnly(
@@ -282,14 +437,64 @@ service cloud.firestore {
         allow create, update: if logado() && uid() == sessaoUid
           && !('senha' in request.resource.data)
           && request.resource.data.keys().hasOnly(
-               ['nomeChave', 'senhaHash', 'criadoEm'])
+               ['nomeChave', 'nome', 'senhaHash', 'criadoEm', 'expiraEm'])
           && textoOk(request.resource.data.nomeChave, 120)
+          && textoOk(request.resource.data.get('nome', ''), 120)
           && textoOk(request.resource.data.senhaHash, 128)
+          && request.resource.data.get('criadoEm', 0) is number
+          // expiraEm opcional p/ app antigo, mas nunca além de
+          // criadoEm + 12h (+5 min de relógio): validade não estica
+          && (!('expiraEm' in request.resource.data)
+              || (request.resource.data.expiraEm is number
+                  && request.resource.data.expiraEm
+                       > request.resource.data.get('criadoEm', 0)
+                  && request.resource.data.expiraEm
+                       <= request.resource.data.get('criadoEm', 0)
+                          + 43200000 + 300000))
           && exists(/databases/$(database)/documents/regioes/$(regiaoId)/adms/$(request.resource.data.nomeChave))
           && admDoCadastro(regiaoId, request.resource.data.nomeChave).ativo == true
           && admDoCadastro(regiaoId, request.resource.data.nomeChave).senhaHash
                == request.resource.data.senhaHash;
         allow delete: if logado() && (uid() == sessaoUid || ehDono() || ehLider(regiaoId));
+      }
+
+      // Sessão do líder em posse do código de convite: o hash do
+      // código digitado fica SÓ aqui (privado, da própria conta),
+      // a regra de virar líder confere a posse a partir dela, e
+      // app/site apagam a sessão depois do uso. Ninguém lê a dos
+      // outros; o dono pode limpar.
+      match /sessoesLider/{sessaoUid} {
+        allow read: if logado() && (uid() == sessaoUid || ehDono());
+        allow create, update: if logado() && uid() == sessaoUid
+          && request.resource.data.keys().hasOnly(
+               ['conviteHash', 'criadoEm'])
+          && textoOk(request.resource.data.conviteHash, 128)
+          && request.resource.data.conviteHash.size() >= 32
+          && request.resource.data.criadoEm is number;
+        allow delete: if logado() && (uid() == sessaoUid || ehDono());
+      }
+
+      // Melhoria 9: quem entrou como ADM/líder (nome, papel, quando;
+      // NUNCA senha/hash). Só a própria liderança registra a própria
+      // entrada; só líder/dono lê a lista (na área do líder); TTL
+      // apaga em 90 dias. Publicar esta regra ANTES de app/site.
+      match /entradasLideranca/{entradaId} {
+        allow read: if ehDono() || ehLider(regiaoId);
+        allow create: if podeAdministrar(regiaoId)
+          && request.resource.data.keys().hasOnly(
+               ['nome', 'papel', 'uid', 'ts', 'expireAt'])
+          && request.resource.data.uid == uid()
+          && textoOk(request.resource.data.nome, 120)
+          && request.resource.data.nome.size() >= 1
+          && request.resource.data.papel in ['adm', 'lider', 'dono']
+          && request.resource.data.ts is number
+          && request.resource.data.ts
+               <= request.time.toMillis() + 300000
+          && request.resource.data.ts
+               >= request.time.toMillis() - 86400000
+          && expireAtOk(request.resource.data, 90);
+        allow update: if false;
+        allow delete: if ehDono() || ehLider(regiaoId);
       }
 
       // Inscrição completa (capitão + jogadores, COM WhatsApp):
@@ -308,21 +513,53 @@ service cloud.firestore {
           && request.resource.data.criadoPorUid == uid()
           && request.resource.data.jogadores.size() == 0
           && textoOk(request.resource.data.nomeTime, 80)
+          && request.resource.data.get('genero', '')
+               in ['masculino', 'feminino']
           && (request.resource.data.get('individual', false) == true
               ? (modalidadeIdOk(request.resource.data.get('modalidadeId', ''))
-                 && request.resource.data.get('genero', '') in ['masculino', 'feminino']
+                 && modalidadeInfo(request.resource.data.modalidadeId) != null
+                 && request.resource.data.modalidadeId
+                      == modalidadeIdDoNome(
+                           request.resource.data.get('modalidade', ''))
                  && codigo == 'ind_' + request.resource.data.modalidadeId
-                      + '_' + request.resource.data.genero + '_' + uid())
-              : !codigo.matches('^ind_.*'));
-        // Jogador entrando no time: só acrescenta UM jogador, sem passar
-        // das vagas do time, sem mexer em mais nada do documento.
-        // Inscrição individual não recebe jogador.
+                      + '_' + request.resource.data.genero + '_' + uid()
+                 // quem já está num time da modalidade não duplica
+                 && !exists(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chaveDoTime(request.resource.data) + '_' + uid()))
+                 && !exists(/databases/$(database)/documents/regioes/$(regiaoId)/jogadores/$(chaveDoTime(request.resource.data) + '_' + uid())))
+              : (!codigo.matches('^ind_.*')
+                 && modalidadeIdDoNome(
+                      request.resource.data.get('modalidade', '')) != ''
+                 // time novo só no lote do marcador de capitão
+                 // (create-only: segundo time na modalidade/gênero
+                 // falha) e quem já é jogador não vira capitão
+                 && marcadorNovo(regiaoId, 'capitaes',
+                      chaveDoTime(request.resource.data))
+                 && codigoMarcadorNovo(regiaoId, 'capitaes',
+                      chaveDoTime(request.resource.data)) == codigo
+                 && !exists(/databases/$(database)/documents/regioes/$(regiaoId)/jogadores/$(chaveDoTime(request.resource.data) + '_' + uid()))));
+        // Jogador entrando no time: só acrescenta UM jogador — ele
+        // mesmo (uid gravado no jogador novo, no fim da lista), sem
+        // passar das vagas do time, sem mexer em mais nada, e só
+        // no lote em que nasce o marcador jogadores/{chave}_{uid}
+        // (create-only: duplicado e capitão do próprio/outro time
+        // da modalidade/gênero não entram). Inscrição individual
+        // não recebe jogador.
         allow update: if logado()
           && resource.data.get('individual', false) != true
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['jogadores', 'atualizadoEm'])
           && request.resource.data.jogadores.size() == resource.data.jogadores.size() + 1
-          && request.resource.data.jogadores.size() + 1 <= resource.data.vagas;
+          && request.resource.data.jogadores.size() + 1 <= resource.data.vagas
+          && resource.data.get('criadoPorUid', '') != uid()
+          && request.resource.data.jogadores[
+               request.resource.data.jogadores.size() - 1] is map
+          && request.resource.data.jogadores[
+               request.resource.data.jogadores.size() - 1
+             ].get('uid', '') == uid()
+          && !exists(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(chaveDoTime(resource.data) + '_' + uid()))
+          && marcadorNovo(regiaoId, 'jogadores', chaveDoTime(resource.data))
+          && codigoMarcadorNovo(regiaoId, 'jogadores',
+               chaveDoTime(resource.data)) == codigo;
         // v2.10: capitão remove UM jogador do próprio time (lista
         // encolhe de um, sem mexer em mais nada do documento).
         allow update: if logado()
@@ -357,43 +594,76 @@ service cloud.firestore {
       // falha: quem administra cria os contadores ao salvar as vagas.
       match /contadores/{chave} {
         allow read: if membro(regiaoId);
-        // Quem administra cria (total nasce com a contagem atual na
-        // migração; pode nascer acima das vagas se já estava lotado —
-        // aí ninguém mais entra até vagas subir ou total baixar).
-        allow create: if podeAdministrar(regiaoId)
+        // Criar: quem administra (migração, total = contagem atual,
+        // vagas = teto da modalidade) OU a própria inscrição nova
+        // no mesmo lote (contador inexistente não recusa ninguém:
+        // nasce com total=1 e vagas até o teto). Modalidade
+        // desconhecida não cria contador.
+        allow create: if chaveOk(chave)
+          && tetoModalidade(regiaoId, chave.split('_')[0]) > 0
+          && request.resource.data.keys().hasOnly(['total', 'vagas', 'atualizadoEm'])
+          && request.resource.data.atualizadoEm is number
+          && inteiroEntre(request.resource.data.vagas, 1,
+               tetoModalidade(regiaoId, chave.split('_')[0]))
+          && ((podeAdministrar(regiaoId)
+               && inteiroEntre(request.resource.data.total, 0, 100000))
+              || (inscricaoNovaNoLote(regiaoId, chave)
+                  && request.resource.data.total == 1));
+        // Quem administra ajusta vagas e corrige o total na
+        // migração/sincronização (total real das inscrições).
+        allow update: if podeAdministrar(regiaoId)
           && chaveOk(chave)
+          && tetoModalidade(regiaoId, chave.split('_')[0]) > 0
           && request.resource.data.keys().hasOnly(['total', 'vagas', 'atualizadoEm'])
           && inteiroEntre(request.resource.data.total, 0, 100000)
-          && inteiroEntre(request.resource.data.vagas, 0, 100000)
+          && inteiroEntre(request.resource.data.vagas, 1,
+               tetoModalidade(regiaoId, chave.split('_')[0]))
           && request.resource.data.atualizadoEm is number;
-        // Quem administra ajusta as vagas sem baixar (nem subir) o total
-        // por aqui: total só muda de +1/-1 pelos caminhos abaixo.
-        // Correção de total errado: apagar e recriar o contador.
-        allow update: if podeAdministrar(regiaoId)
-          && request.resource.data.keys().hasOnly(['total', 'vagas', 'atualizadoEm'])
-          && request.resource.data.total == resource.data.total
-          && inteiroEntre(request.resource.data.vagas, 0, 100000)
-          && request.resource.data.atualizadoEm is number;
-        // Membro entrando: só total +1, sem passar das vagas e sem
-        // mudar vagas (diff só total/atualizadoEm).
-        allow update: if membro(regiaoId)
+        // Entrando: só total +1 e só no lote da inscrição nova de
+        // verdade (individual/capitão/jogador — contador sozinho
+        // não sobe), sem passar do teto da modalidade (vagas
+        // antigo menor, ex.: tamanho do time, é elevado até o teto
+        // na mesma escrita; teto antigo maior é respeitado).
+        allow update: if inscricaoNovaNoLote(regiaoId, chave)
           && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['total', 'atualizadoEm'])
+               .hasOnly(['total', 'vagas', 'atualizadoEm'])
           && request.resource.data.total == resource.data.total + 1
-          && request.resource.data.total <= resource.data.vagas
+          && (request.resource.data.total
+                <= tetoModalidade(regiaoId, chave.split('_')[0])
+              || request.resource.data.total
+                   <= resource.data.get('vagas', 0))
+          && request.resource.data.vagas is int
+          && (request.resource.data.vagas == resource.data.get('vagas', 0)
+              || inteiroEntre(request.resource.data.vagas, 1,
+                   tetoModalidade(regiaoId, chave.split('_')[0])
+                     > resource.data.get('vagas', 0)
+                     ? tetoModalidade(regiaoId, chave.split('_')[0])
+                     : resource.data.get('vagas', 0)))
           && request.resource.data.atualizadoEm is number;
-        // Baixando -1: quem administra (remover jogador/excluir time ou
-        // inscrição pela ADM), o capitão no lote em que remove jogador
-        // ou exclui o próprio time, ou a pessoa no lote em que exclui a
-        // própria inscrição individual. Ninguém baixa "no ar".
+        // Baixando -N (excluir time com N pessoas, remover 1
+        // jogador, excluir a própria individual): quem administra,
+        // o capitão no lote válido do próprio time, ou a pessoa no
+        // lote em que exclui a própria inscrição individual.
+        // Total nunca fica negativo; ninguém baixa "no ar" sem ser
+        // administração.
         allow update: if request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['total', 'atualizadoEm'])
-          && request.resource.data.total == resource.data.total - 1
+               .hasOnly(['total', 'vagas', 'atualizadoEm'])
+          && request.resource.data.total < resource.data.total
           && request.resource.data.total >= 0
+          && request.resource.data.vagas is int
+          && (request.resource.data.vagas == resource.data.get('vagas', 0)
+              || inteiroEntre(request.resource.data.vagas, 1,
+                   tetoModalidade(regiaoId, chave.split('_')[0])
+                     > resource.data.get('vagas', 0)
+                     ? tetoModalidade(regiaoId, chave.split('_')[0])
+                     : resource.data.get('vagas', 0)))
           && request.resource.data.atualizadoEm is number
           && (podeAdministrar(regiaoId)
-              || capitaoBaixando(regiaoId, chave)
-              || donoIndividualBaixando(regiaoId, chave));
+              || capitaoBaixando(regiaoId, chave,
+                   resource.data.total - request.resource.data.total)
+              || (donoIndividualBaixando(regiaoId, chave)
+                  && resource.data.total
+                       - request.resource.data.total == 1));
         allow delete: if podeAdministrar(regiaoId);
       }
 
@@ -410,6 +680,7 @@ service cloud.firestore {
         allow create: if request.resource.data.keys().hasOnly(
                ['uid', 'modalidadeId', 'genero', 'codigo', 'criadoEm'])
           && modalidadeIdOk(request.resource.data.get('modalidadeId', ''))
+          && modalidadeInfo(request.resource.data.modalidadeId) != null
           && request.resource.data.get('genero', '') in ['masculino', 'feminino']
           && textoOk(request.resource.data.codigo, 80)
           && request.resource.data.criadoEm is number
@@ -421,6 +692,38 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if podeAdministrar(regiaoId)
           || (logado() && resource.data.uid == uid());
+      }
+
+      // Marcador único do jogador na modalidade/gênero:
+      // jogadores/{modalidadeId}_{genero}_{uid}
+      // {uid, modalidadeId, genero, codigo, criadoEm}, create-only
+      // no mesmo lote de entrar no time (e de criar o time, p/ o
+      // capitão no app) — uma pessoa não entra em dois times da
+      // mesma modalidade/gênero nem duplica no próprio time.
+      // Remover jogador/excluir time apaga o marcador no lote
+      // (administração, a própria pessoa, ou o capitão daquele
+      // time, provado pelo marcador capitaes/ dele).
+      match /jogadores/{marcadorId} {
+        allow read: if membro(regiaoId);
+        allow create: if request.resource.data.keys().hasOnly(
+               ['uid', 'modalidadeId', 'genero', 'codigo', 'criadoEm'])
+          && modalidadeIdOk(request.resource.data.get('modalidadeId', ''))
+          && modalidadeInfo(request.resource.data.modalidadeId) != null
+          && request.resource.data.get('genero', '') in ['masculino', 'feminino']
+          && textoOk(request.resource.data.codigo, 80)
+          && request.resource.data.criadoEm is number
+          && marcadorId == request.resource.data.modalidadeId + '_'
+               + request.resource.data.genero + '_' + request.resource.data.uid
+          && ((logado() && request.resource.data.uid == uid())
+              || (podeAdministrar(regiaoId)
+                  && textoOk(request.resource.data.uid, 128)));
+        allow update: if false;
+        allow delete: if podeAdministrar(regiaoId)
+          || (logado() && resource.data.uid == uid())
+          || (logado()
+              && exists(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(resource.data.modalidadeId + '_' + resource.data.genero + '_' + uid()))
+              && get(/databases/$(database)/documents/regioes/$(regiaoId)/capitaes/$(resource.data.modalidadeId + '_' + resource.data.genero + '_' + uid())).data.get('codigo', '')
+                   == resource.data.codigo);
       }
 
       // v2.7: estado das novidades da região (eventos, enquete, versículo,
@@ -437,19 +740,23 @@ service cloud.firestore {
         // escreve — presença/avisos fora do alcance do usuário normal
         // v27/presenca_{uid}: espelho privado dos dias da própria
         // pessoa (a liderança grava ao confirmar; só ela lê os dela)
+        // v27/aviso_{uid}: "abriu vaga" da lista de espera p/ a
+        // própria pessoa (melhoria 5; o remetente grava pela conta
+        // de serviço, a liderança também pode; só ela lê o dela)
         allow read: if docId == 'lideranca'
           ? podeAdministrar(regiaoId)
           : (docId == 'estado' || docId == 'agregados')
           ? membro(regiaoId)
           : (logado() && (docId == 'u_' + uid()
               || docId == 'presenca_' + uid()
+              || docId == 'aviso_' + uid()
               || podeAdministrar(regiaoId)));
         allow create, update: if docId == 'lideranca'
           ? (podeAdministrar(regiaoId)
              && request.resource.data.keys().hasOnly(['json','atualizadoEm'])
              && textoOk(request.resource.data.json, 900000)
              && request.resource.data.atualizadoEm is number)
-          : docId.matches('presenca_.+')
+          : (docId.matches('presenca_.+') || docId.matches('aviso_.+'))
           ? (podeAdministrar(regiaoId)
              && request.resource.data.keys().hasOnly(['json','atualizadoEm'])
              && textoOk(request.resource.data.json, 20000)
@@ -468,7 +775,8 @@ service cloud.firestore {
              && request.resource.data.atualizadoEm is number);
         allow delete: if podeAdministrar(regiaoId)
           || (logado() && (docId == 'u_' + uid()
-              || docId == 'presenca_' + uid()));
+              || docId == 'presenca_' + uid()
+              || docId == 'aviso_' + uid()));
       }
 
       // Resumo público do time (sem WhatsApp): é o que a tela de inscrições
@@ -487,13 +795,22 @@ service cloud.firestore {
                  && request.resource.data.get('criadoPorUid', '') == uid()
                  && codigo == 'ind_' + request.resource.data.modalidadeId
                       + '_' + request.resource.data.genero + '_' + uid())
-              : !codigo.matches('^ind_.*'));
+              : (!codigo.matches('^ind_.*')
+                 && request.resource.data.get('criadoPorUid', '') == uid()
+                 && marcadorNovo(regiaoId, 'capitaes',
+                      chaveDoTime(request.resource.data))
+                 && codigoMarcadorNovo(regiaoId, 'capitaes',
+                      chaveDoTime(request.resource.data)) == codigo));
+        // Membros +1 só no lote da inscrição nova de verdade
+        // (jogador entrando com marcador), sem passar das vagas
+        // do time — resumo sozinho não infla.
         allow update: if logado()
           && resource.data.get('individual', false) != true
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['membros', 'atualizadoEm'])
           && request.resource.data.membros == resource.data.membros + 1
-          && request.resource.data.membros <= resource.data.vagas;
+          && request.resource.data.membros <= resource.data.vagas
+          && inscricaoNovaNoLote(regiaoId, chaveDoTime(resource.data));
         // v2.10: capitão que criou o time baixa o contador ao remover
         // jogador e apaga o resumo ao excluir o time. Confere pelo
         // documento completo (times/{codigo}), então vale também para
@@ -530,12 +847,17 @@ service cloud.firestore {
       allow create: if logado()
         && request.resource.data.uid == uid()
         && request.resource.data.keys().hasOnly(
-             ['uid', 'nome', 'regiao', 'regiaoId', 'texto', 'ts', 'expireAt'])
+             ['uid', 'nome', 'regiao', 'regiaoId', 'texto', 'ts',
+              'criadoEm', 'limite', 'expireAt'])
         && textoOk(request.resource.data.nome, 120)
         && textoOk(request.resource.data.regiao, 80)
         && textoOk(request.resource.data.regiaoId, 80)
         && textoOk(request.resource.data.texto, 1000)
         && request.resource.data.ts is number
+        && (!('criadoEm' in request.resource.data)
+            || request.resource.data.criadoEm is number)
+        && (!('limite' in request.resource.data)
+            || request.resource.data.limite is number)
         && expireAtOk(request.resource.data, 30);
       allow read, delete: if ehDono();
       allow update: if false;
@@ -545,23 +867,36 @@ service cloud.firestore {
     // O app envia a mensagem já limpa (sem senha, código de convite/dono,
     // WhatsApp, e-mail ou token). Só o dono lê e apaga; ninguém edita.
     match /erros/{erroId} {
-      // Criar: logado com o próprio uid OU sem login como "anonimo"
-      // (falha de login acontece antes de existir sessão e também precisa
-      // chegar ao suporte). Mesmos campos/tamanhos; ler/apagar só o dono.
-      allow create: if (request.resource.data.uid == "anonimo"
-          || (logado() && request.resource.data.uid == uid()))
-        && request.resource.data.keys().hasOnly(
-             ['uid', 'nome', 'regiao', 'regiaoId', 'versao', 'tela',
-              'mensagem', 'criadoEm', 'dataHora', 'expireAt'])
-        && textoOk(request.resource.data.nome, 120)
-        && textoOk(request.resource.data.regiao, 80)
-        && textoOk(request.resource.data.regiaoId, 80)
+      // Criar: logado com o próprio uid (com nome/região) OU sem
+      // login como "anonimo" — falha de login acontece antes de
+      // existir sessão e também precisa chegar ao suporte. O
+      // anônimo manda SÓ o mínimo (sem nome/região), com expireAt
+      // obrigatório p/ TTL; criadoEm dentro de uma janela sã.
+      // Ler/apagar só o dono; ninguém edita.
+      allow create: if expireAtObrigatorioOk(request.resource.data, 31)
+        && request.resource.data.criadoEm is number
+        && request.resource.data.criadoEm
+             <= request.time.toMillis() + 86400000
+        && request.resource.data.criadoEm
+             >= request.time.toMillis() - 365 * 86400000
         && textoOk(request.resource.data.versao, 20)
         && textoOk(request.resource.data.tela, 40)
         && textoOk(request.resource.data.mensagem, 500)
         && textoOk(request.resource.data.dataHora, 40)
-        && request.resource.data.criadoEm is number
-        && expireAtOk(request.resource.data, 90);
+        && ((!logado()
+             && request.resource.data.uid == 'anonimo'
+             && request.resource.data.keys().hasOnly(
+                  ['uid', 'versao', 'tela', 'mensagem', 'criadoEm',
+                   'dataHora', 'expireAt']))
+            || (logado()
+                && request.resource.data.uid == uid()
+                && request.resource.data.keys().hasOnly(
+                     ['uid', 'nome', 'regiao', 'regiaoId', 'versao',
+                      'tela', 'mensagem', 'criadoEm', 'dataHora',
+                      'expireAt'])
+                && textoOk(request.resource.data.nome, 120)
+                && textoOk(request.resource.data.regiao, 80)
+                && textoOk(request.resource.data.regiaoId, 80)));
       allow read, delete: if ehDono();
       allow update: if false;
     }
@@ -651,20 +986,32 @@ service cloud.firestore {
       allow delete: if logado() && (uid() == organizadorId || ehDono());
     }
 
-    // Torneio público (v2.7): espelho SEM contatos para todas as regiões
-    // acompanharem ao vivo, só visualmente. Organizador escreve o próprio.
-    // v2.11: expireAt (timestamp, app renova +30 dias a cada gravação)
-    // p/ o TTL apagar torneio abandonado sozinho.
+    // LEGADO (assistir torneio ao vivo REMOVIDO em 2026-12-31, ideia
+    // guardada no QUADRO.md/IDEIAS.md): espelho SEM contatos que o
+    // organizador escrevia p/ todas as regiões acompanharem. App/site
+    // novos NÃO leem nem escrevem mais aqui; a regra fica só na
+    // transição p/ o TTL (expireAt +30 dias) apagar os documentos
+    // antigos e p/ a exclusão do torneio apagar o espelho do próprio
+    // organizador. Remover este match num deploy futuro autorizado,
+    // depois que os documentos antigos expirarem. Não confundir com
+    // torneios/{uid} acima (torneio da liderança, continua).
     match /torneiosPublicos/{organizadorId} {
       allow read: if logado();
       allow create, update: if logado() && uid() == organizadorId
         && request.resource.data.keys().hasOnly(
              ['uid','regiaoId','regiaoNome','estado','atualizadoEm','expireAt','rev','resumo'])
         && request.resource.data.uid == uid()
+        && textoOk(request.resource.data.regiaoId, 80)
         && textoOk(request.resource.data.regiaoNome, 80)
         && textoOk(request.resource.data.estado, 800000)
         && request.resource.data.atualizadoEm is number
-        && expireAtOk(request.resource.data, 90);
+        && (!('rev' in request.resource.data)
+            || request.resource.data.rev is number)
+        && (!('resumo' in request.resource.data)
+            || textoOk(request.resource.data.resumo, 200000))
+        // expireAt obrigatório (app/site renovam +30 dias) com
+        // teto de 31 dias p/ o TTL apagar torneio abandonado
+        && expireAtObrigatorioOk(request.resource.data, 31);
       allow delete: if logado() && (uid() == organizadorId || ehDono());
     }
     // Fila de push (v2.11): ao postar recado, o app/site cria
@@ -672,20 +1019,30 @@ service cloud.firestore {
     // o recado na região. O remetente lê só a fila, processa a região
     // indicada e apaga o item — sem fila, zero leitura de regiões.
     // tipo 'lider' só líder/dono enfileira; tipo 'adm', quem administra.
+    // tipo 'vaga' (melhoria 5): membro da região enfileira ao liberar
+    // vaga (remover/excluir); o remetente confere lista de espera +
+    // contador antes de avisar o próximo — pedido forjado não avisa
+    // ninguém se não houver vaga aberta p/ quem espera.
     // expireAt obrigatório (timestamp, +7 dias) p/ TTL limpar item
     // esquecido. Ler/apagar pelo app: só o dono (remetente usa a conta
     // de serviço, que passa por fora das regras).
     match /filaPush/{filaId} {
       allow create: if request.resource.data.keys().hasOnly(
-             ['regiaoId', 'tipo', 'criadoEm', 'expireAt'])
+             ['regiaoId', 'tipo', 'criadoEm', 'expireAt',
+              'modalidade', 'genero'])
         && textoOk(request.resource.data.regiaoId, 80)
-        && request.resource.data.tipo in ['lider', 'adm']
+        && request.resource.data.tipo in ['lider', 'adm', 'vaga']
         && request.resource.data.criadoEm is number
         && request.resource.data.expireAt is timestamp
         && request.resource.data.expireAt > request.time
         && request.resource.data.expireAt
              <= request.time + duration.value(7, 'd')
-        && (request.resource.data.tipo == 'adm'
+        && (request.resource.data.tipo == 'vaga'
+            ? (membro(request.resource.data.regiaoId)
+               && textoOk(request.resource.data.modalidade, 60)
+               && request.resource.data.genero
+                    in ['masculino', 'feminino'])
+            : request.resource.data.tipo == 'adm'
             ? podeAdministrar(request.resource.data.regiaoId)
             : (ehDono() || ehLider(request.resource.data.regiaoId)));
       allow read, delete: if ehDono();
