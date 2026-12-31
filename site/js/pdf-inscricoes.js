@@ -67,7 +67,10 @@
      inscritos, totalPessoas}. Inscrição individual (individual:true) vira
      pessoa na lista "inscritos" (sem capitão/time); documento antigo de
      time continua time, mesmo em modalidade hoje individual. */
-  function agrupar(times, modalidades) {
+  /* semContatos=true: idade e contato nem entram no agrupamento
+     (versão "PDF sem contatos": só nome/modalidade/gênero/time/
+     capitão, sem WhatsApp, sem idade e sem selo de menor). */
+  function agrupar(times, modalidades, semContatos) {
     const ordem = (modalidades || []).map(m => (typeof m === "string" ? m : m.nome));
     const grupos = new Map();
     for (const t of times || []) {
@@ -90,20 +93,18 @@
         (a.criadoEm || a.atualizadoEm || 0) - (b.criadoEm || b.atualizadoEm || 0) ||
         String(a.nomeTime || (a.capitao && a.capitao.nome) || "")
           .localeCompare(String(b.nomeTime || (b.capitao && b.capitao.nome) || ""), "pt-BR"));
+      const pessoa = (p, nomePadrao, capitao) => semContatos
+        ? { nome: (p && p.nome) || nomePadrao, capitao }
+        : { nome: (p && p.nome) || nomePadrao, idade: p && p.idade,
+            contato: (p && p.whats) || "", capitao };
       const inscritos = docs.filter(t => t.individual === true).map(t => ({
-        nome: (t.capitao && t.capitao.nome) || "Inscrito",
-        idade: t.capitao && t.capitao.idade,
-        contato: (t.capitao && t.capitao.whats) || "", capitao: false, individual: true,
+        ...pessoa(t.capitao, "Inscrito", false), individual: true,
       }));
       const timesGrupo = docs.filter(t => t.individual !== true).map(t => ({
         nomeTime: t.nomeTime || "Time sem nome",
         jogadores: [
-          { nome: (t.capitao && t.capitao.nome) || "Capitão",
-            idade: t.capitao && t.capitao.idade,
-            contato: (t.capitao && t.capitao.whats) || "", capitao: true },
-          ...(t.jogadores || []).map(j => ({
-            nome: j.nome || "Jogador", idade: j.idade,
-            contato: j.whats || "", capitao: false })),
+          pessoa(t.capitao, "Capitão", true),
+          ...(t.jogadores || []).map(j => pessoa(j, "Jogador", false)),
         ],
       }));
       const totalPessoas = inscritos.length +
@@ -136,9 +137,33 @@
     doc.setFontSize(tamanho);
     doc.setTextColor(cor[0], cor[1], cor[2]);
   }
+  /* Quebra sem estourar: nome longo (inclusive palavra única sem
+     espaço) é partido em pedaços que cabem na largura — nenhuma
+     linha passa da margem. */
   function quebrar(doc, texto, estilo, tamanho, largura) {
     fonte(doc, estilo, tamanho, COR.texto);
-    return doc.splitTextToSize(String(texto ?? ""), largura);
+    const bruto = String(texto ?? "").replace(/\s+/g, " ").trim();
+    if (!bruto) return [""];
+    const larguraMax = Math.max(4, largura);
+    const cabe = t => doc.getTextWidth(t) <= larguraMax;
+    const linhasQuebradas = [];
+    let atual = "";
+    const empurrar = () => { if (atual) { linhasQuebradas.push(atual); atual = ""; } };
+    for (const palavra of bruto.split(" ")) {
+      let resto = palavra;
+      while (resto) {
+        const tentativa = atual ? atual + " " + resto : resto;
+        if (cabe(tentativa)) { atual = tentativa; resto = ""; break; }
+        if (atual) { empurrar(); continue; }
+        /* palavra sozinha maior que a linha: corta no maior pedaço */
+        let corte = resto.length;
+        while (corte > 1 && !cabe(resto.slice(0, corte))) corte--;
+        linhasQuebradas.push(resto.slice(0, corte));
+        resto = resto.slice(corte);
+      }
+    }
+    empurrar();
+    return linhasQuebradas.length ? linhasQuebradas : [""];
   }
   /* Linha de base como na prévia: primeira linha em topo + tamanho da
      fonte, seguintes espaçadas pelo leading. */
@@ -165,7 +190,12 @@
     return y + mm > LIMITE ? novaPagina(doc) + mm : y + mm;
   }
 
+  /* dados.semContatos=true gera a versão sem WhatsApp, sem idade e
+     sem selo de menor (só nome/modalidade/gênero/time/capitão), com
+     o aviso discreto "sem contatos" no subtítulo, no rodapé e no
+     título do documento. */
   function gerar(dados, JsPDF) {
+    const semContatos = !!(dados && dados.semContatos);
     const grupos = dados.modalidades || [];
     const totalTimes = grupos.reduce((s, g) => s + (g.times || []).length, 0);
     const totalJog = grupos.reduce((s, g) => s + (g.totalPessoas != null ? g.totalPessoas
@@ -175,9 +205,10 @@
     const doc = new JsPDF({ unit: "mm", format: "a4", orientation: "portrait",
                             compress: true });
     /* v2.0: dados estruturados do torneio nos metadados (só nome do
-       time, modalidade, gênero e região — sem WhatsApp de ninguém),
-       para a importação do sorteio ler os times sem erro. PDFs antigos
-       sem isto continuam lidos pelo texto. */
+       time, modalidade, gênero e região — sem WhatsApp e sem idade
+       de ninguém, nas duas versões), para a importação do sorteio
+       ler os times sem erro. PDFs antigos sem isto continuam lidos
+       pelo texto. */
     const timesTorneio = grupos.flatMap(g => (g.times || []).map(t => ({
       nome: t.nomeTime, modalidade: g.nome,
       genero: g.genero || "masculino", regiao: dados.cidade || "",
@@ -191,14 +222,17 @@
         bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
       marcadorTorneio = "FJU_TORNEIO_V1:" + btoa(bin);
     } catch (e) { /* sem marcador, a leitura pelo texto continua valendo */ }
-    doc.setProperties({ title: "Inscrições — Esportes FJU", author: "Esportes FJU",
-      keywords: marcadorTorneio });
+    dados.embutidoTorneio = !!marcadorTorneio; // quem chama avisa se faltar
+    doc.setProperties({
+      title: "Inscrições — Esportes FJU" + (semContatos ? " (sem contatos)" : ""),
+      author: "Esportes FJU", keywords: marcadorTorneio });
     fundoPagina(doc);
     let y = TOPO;
 
     /* ---- cabeçalho: logo 26 mm + título/cidade/data/totais ---- */
     const titulo = quebrar(doc, "Inscrições — Esportes FJU", "bold", 26, UTIL - 32 - PADRAO - 5);
-    const sub1 = quebrar(doc, dados.cidade + "  •  " + dados.data, "normal", 12.5, UTIL - 32 - PADRAO - 5);
+    const sub1 = quebrar(doc, dados.cidade + "  •  " + dados.data +
+      (semContatos ? "  •  sem contatos" : ""), "normal", 12.5, UTIL - 32 - PADRAO - 5);
     const sub2 = quebrar(doc, totalJog + (totalJog === 1 ? " pessoa inscrita" : " pessoas inscritas") +
       (totalTimes ? " em " + totalTimes + (totalTimes === 1 ? " time" : " times") : "") +
       ", em " + totalModalidades +
@@ -306,9 +340,10 @@
 
       if (inscritos.length) {
         y = espaco(doc, cartaoTime(doc, { nomeTime: "Lista de inscritos",
-          jogadores: inscritos, individual: true }, y), 4.5);
+          jogadores: inscritos, individual: true }, y, semContatos), 4.5);
       }
-      for (const time of timesGrupo) y = espaco(doc, cartaoTime(doc, time, y), 4.5);
+      for (const time of timesGrupo)
+        y = espaco(doc, cartaoTime(doc, time, y, semContatos), 4.5);
       y = espaco(doc, y, 3);
     }
 
@@ -317,15 +352,17 @@
     for (let p = 1; p <= paginas; p++) {
       doc.setPage(p);
       fonte(doc, "normal", 9, COR.cinza);
-      doc.text("Esportes FJU", MARGEM, ALT - 12);
+      doc.text(semContatos ? "Esportes FJU • sem contatos" : "Esportes FJU",
+        MARGEM, ALT - 12);
       doc.text("Página " + p, LARG - MARGEM, ALT - 12, { align: "right" });
     }
     return doc;
   }
 
   /* Cartão branco do time: cabeçalho + jogadores em duas colunas numerados
-     (1..metade à esquerda, resto à direita, como na prévia). */
-  function cartaoTime(doc, time, y) {
+     (1..metade à esquerda, resto à direita, como na prévia). Com
+     semContatos, o detalhe é só o CAPITÃO (sem idade/contato/menor). */
+  function cartaoTime(doc, time, y, semContatos) {
     const xCartao = MARGEM + 4, largCartao = UTIL - 8;   // cartão centrado, 172 mm
     const xConteudo = xCartao + 4;                       // padding de 4 mm
     const nomeTime = quebrar(doc, time.nomeTime, "bold", 14.5, UTIL * 0.75);
@@ -341,10 +378,13 @@
     const celula = (jog, numero) => {
       if (!jog) return null;
       const nome = quebrar(doc, numero + ". " + jog.nome, "bold", 12, (UTIL - 8) / 2 - 6);
-      const detalheBase = textoIdade(jog) + "  •  " + (jog.contato || "contato não informado");
-      const detalhe = quebrar(doc, detalheBase + (jog.capitao ? "  •  CAPITÃO" : "")
-                              + (ehMenor(jog) ? "  •  MENOR DE 18" : ""),
-                              "normal", 10.5, (UTIL - 8) / 2 - 6);
+      const detalheBase = semContatos ? (jog.capitao ? "CAPITÃO" : "")
+        : textoIdade(jog) + "  •  " + (jog.contato || "contato não informado")
+          + (jog.capitao ? "  •  CAPITÃO" : "")
+          + (ehMenor(jog) ? "  •  MENOR DE 18" : "");
+      const detalhe = detalheBase
+        ? quebrar(doc, detalheBase, "normal", 10.5, (UTIL - 8) / 2 - 6)
+        : [];
       return { jog, nome, detalhe, detalheBase,
                altura: (nome.length * 15 + detalhe.length * 13.5) * PT };
     };
@@ -491,38 +531,51 @@
     for (const aba of abas) {
       const porId = id => (aba.times || []).find(t => t.id === id)
         || { nome: "Time removido", regiao: "" };
-      garantir(20);
+      const tituloAba = quebrar(doc,
+        aba.modalidade + " — " + rotuloGenero(aba.genero),
+        "bold", 18, UTIL - 10);
+      const altFaixaAba = Math.max(15, tituloAba.length * 22 * PT + 7);
+      garantir(altFaixaAba + 4);
       doc.setFillColor(COR.escuro[0], COR.escuro[1], COR.escuro[2]);
-      doc.roundedRect(MARGEM, y, UTIL, 15, 6 * PT, 6 * PT, "F");
-      linhas(doc, quebrar(doc, aba.modalidade + " — " + rotuloGenero(aba.genero),
-        "bold", 18, UTIL - 10), MARGEM + 5, y + 3.5, "bold", 18, 22, COR.branco);
-      y = espaco(doc, y + 15, 4);
+      doc.roundedRect(MARGEM, y, UTIL, altFaixaAba, 6 * PT, 6 * PT, "F");
+      linhas(doc, tituloAba, MARGEM + 5, y + 3.5, "bold", 18, 22, COR.branco);
+      y = espaco(doc, y + altFaixaAba, 4);
 
       if (aba.campeao) {
         const campeao = porId(aba.campeao);
-        garantir(32);
+        const nomeCampeao = quebrar(doc,
+          String(campeao.nome || "").toUpperCase(), "bold", 22, UTIL - 10);
+        const regiaoCampeao = campeao.regiao
+          ? quebrar(doc, campeao.regiao, "normal", 12, UTIL - 10) : [];
+        const altCampeao = 8 + nomeCampeao.length * 26 * PT
+          + regiaoCampeao.length * 15 * PT + 4;
+        garantir(altCampeao + 5);
         doc.setFillColor(OURO[0], OURO[1], OURO[2]);
-        doc.roundedRect(MARGEM, y, UTIL, 26, 8 * PT, 8 * PT, "F");
-        linhas(doc, ["CAMPEÃO"], LARG / 2, y + 2, "normal", 20, 24, COR.texto, "center");
-        linhas(doc, quebrar(doc, String(campeao.nome || "").toUpperCase(),
-          "bold", 22, UTIL - 10), LARG / 2, y + 10, "bold", 22, 26, COR.texto, "center");
-        if (campeao.regiao)
-          linhas(doc, [campeao.regiao], LARG / 2, y + 19, "normal", 12, 15, COR.texto, "center");
-        y = espaco(doc, y + 26, 5);
+        doc.roundedRect(MARGEM, y, UTIL, altCampeao, 8 * PT, 8 * PT, "F");
+        let cy = y + 2;
+        cy += linhas(doc, ["CAMPEÃO"], LARG / 2, cy, "normal", 20, 24, COR.texto, "center");
+        cy += linhas(doc, nomeCampeao, LARG / 2, cy, "bold", 22, 26, COR.texto, "center");
+        if (regiaoCampeao.length)
+          linhas(doc, regiaoCampeao, LARG / 2, cy, "normal", 12, 15, COR.texto, "center");
+        y = espaco(doc, y + altCampeao, 5);
       }
 
       bloco("Participantes (" + (aba.times || []).length + ")", "bold", 15, 18, COR.escuro);
       for (const time of aba.times || []) {
-        garantir(13);
+        const nomeTimePdf = quebrar(doc, time.nome + (time.id === aba.campeao
+          ? "  (campeão)" : ""), "bold", 13.5, UTIL * 0.62);
+        const regiaoTimePdf = time.regiao
+          ? quebrar(doc, time.regiao, "normal", 11, UTIL * 0.3) : [];
+        const altCartaoTime = Math.max(10.5,
+          Math.max(nomeTimePdf.length * 16, regiaoTimePdf.length * 14) * PT + 5);
+        garantir(altCartaoTime + 2);
         doc.setFillColor(COR.branco[0], COR.branco[1], COR.branco[2]);
-        doc.roundedRect(MARGEM, y, UTIL, 10.5, 5 * PT, 5 * PT, "F");
-        linhas(doc, quebrar(doc, time.nome + (time.id === aba.campeao
-          ? "  (campeão)" : ""), "bold", 13.5, UTIL * 0.62),
-          MARGEM + 4, y + 2.5, "bold", 13.5, 16, COR.texto);
-        if (time.regiao)
-          linhas(doc, [time.regiao], MARGEM + UTIL - 4, y + 2.5,
+        doc.roundedRect(MARGEM, y, UTIL, altCartaoTime, 5 * PT, 5 * PT, "F");
+        linhas(doc, nomeTimePdf, MARGEM + 4, y + 2.5, "bold", 13.5, 16, COR.texto);
+        if (regiaoTimePdf.length)
+          linhas(doc, regiaoTimePdf, MARGEM + UTIL - 4, y + 2.5,
             "normal", 11, 14, COR.cinza, "right");
-        y += 12;
+        y += altCartaoTime + 1.5;
         const nomes = (time.jogadores || []).filter(j => j && j.nome)
           .map(j => j.nome + (j.capitao ? " (capitão)" : "")).join(", ");
         if (nomes) bloco("Jogadores: " + nomes, "normal", 11, 14, COR.cinza);
@@ -546,7 +599,9 @@
               continue;
             }
             numeroJogo++;
-            bloco("Jogo " + numeroJogo + ": " + porId(jogo.a).nome + " × "
+            bloco("Jogo " + numeroJogo + ": " + porId(jogo.a).nome
+              + (jogo.pontosA != null ? " " + jogo.pontosA : "") + " × "
+              + (jogo.pontosB != null ? jogo.pontosB + " " : "")
               + porId(jogo.b).nome + (jogo.repescagem ? " (repescagem)" : ""),
               "normal", 12.5, 16, COR.texto);
             if (jogo.vencedor)

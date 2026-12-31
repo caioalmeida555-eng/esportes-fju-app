@@ -11,10 +11,10 @@ const MAX_BANNERS = 10;
 /* FONTE ÚNICA de versão/tamanho/link (v2.11): o botão de baixar do
    index.html é preenchido daqui; até o APK novo sair, o aplicativo
    anunciado continua sendo o 2.10 (3,47 MB) já publicado. */
-const VERSAO_SITE_NUM = "2.14";
+const VERSAO_SITE_NUM = "2.15";
 const VERSAO_SITE = "site-" + VERSAO_SITE_NUM;
-const VERSAO_APP_ATUAL = "2.14";
-const TAMANHO_APK_ATUAL = "3,52 MB";
+const VERSAO_APP_ATUAL = "2.15";
+const TAMANHO_APK_ATUAL = "3,57 MB";
 const LINK_APK_ATUAL = "https://github.com/caioalmeida555-eng/esportes-fju-app/releases/download/v"
   + VERSAO_APP_ATUAL + "/EsportesFJU-v" + VERSAO_APP_ATUAL + ".apk";
 function aplicarVersaoBaixar() {
@@ -132,9 +132,27 @@ function idRegiao(nome) { return nomeExibicao(nome) === NOME_CAPITAL ? ID_CAPITA
 function normalizarBusca(t) {
   return (t || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
 }
+/* Regiões extras cadastradas pelo dono (config/app): entram no seletor
+   junto das cidades da Paraíba, sem duplicar. */
+let regioesExtras = [];
+async function carregarRegioesExtras() {
+  try {
+    const config = await dbGet("config/app");
+    const lista = (config && Array.isArray(config.regioes)) ? config.regioes : [];
+    regioesExtras = lista.map(r => nomeExibicao(r && r.nome)).filter(Boolean);
+  } catch (e) { /* sem leitura: seletor fica com as cidades da Paraíba */ }
+  return regioesExtras;
+}
 function buscarCidades(termo) {
   const t = normalizarBusca(termo);
-  const todas = [NOME_CAPITAL, ...window.CIDADES_PB.filter(c => c !== "João Pessoa")];
+  const vistas = new Set();
+  const todas = [NOME_CAPITAL,
+    ...window.CIDADES_PB.filter(c => c !== "João Pessoa"),
+    ...regioesExtras].filter(c => {
+      const chave = normalizarBusca(c);
+      if (!chave || vistas.has(chave)) return false;
+      vistas.add(chave); return true;
+    });
   if (!t) return todas;
   return todas.filter(nome => {
     const n = normalizarBusca(nome);
@@ -170,6 +188,21 @@ function limparErro(bruto) {
   return s.length > 500 ? s.slice(0, 500) : s;
 }
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+/* Imagem da central só entra no src se for JPEG base64 de verdade
+   (charset fechado): campo adulterado não vira atributo/HTML. */
+function base64JpegValido(b) {
+  return typeof b === "string" && b.length >= 16 && b.length % 4 === 0
+    && /^[A-Za-z0-9+/]+={0,2}$/.test(b);
+}
+function srcJpeg(b) { return base64JpegValido(b) ? "data:image/jpeg;base64," + b : ""; }
+function dataUrlJpegValida(src) {
+  return typeof src === "string"
+    && src.startsWith("data:image/jpeg;base64,")
+    && base64JpegValido(src.slice("data:image/jpeg;base64,".length));
+}
+function inicialSegura(nome) {
+  return ((String(nome || "").trim()[0]) || "?").toUpperCase();
+}
 
 /* Ícones próprios do site (nada de emoji/caretinha): Material Symbols
    Rounded (Google, licença Apache 2.0), paths oficiais dos SVGs livres
@@ -291,17 +324,59 @@ const S = {
   regiao: null,          // documento regioes/{id}
   banner: null,          // dataURL do 1º banner ou null (compatibilidade)
   banners: [],           // [dataURL] até 10, carrossel empilhado (v2.0)
+  bannersVersoes: [],    // versão de cada banner (melhoria 6)
   carrossel: [],         // [dataURL]
+  carrosselVersoes: [],  // versão de cada foto do carrossel
   papel: null,           // "dono" | "lider" | "adm" | null (sessão de administração)
   nomeAdm: "",           // nome do ADM logado (assina a mensagem do ADM)
+  admExpiraEm: 0,        // fim da sessão ADM (12h da entrada, melhoria 9)
+  sessaoAdmExpirada: false,
   ehDono: false,
+  donoCodigoOk: false,   // código de dono conferido nesta sessão
   telaAtual: "entrada",
   pendenteTime: null,    // {codigo, regiaoId} vindo do link de convite
 };
+/* Demo (?demo) não envenena o aparelho: perfil e caches (região,
+   banners, carrossel, Novidades v27/v28) e o que deriva da sessão
+   (entrada pendente, nome do ADM, fila, torneio, recados vistos)
+   vivem só na memória desta aba — nunca gravam, leem nem apagam o
+   localStorage da conta de verdade. Guardado como JSON, igual ao
+   localStorage, para a leitura devolver cópia e a demo funcionar
+   do mesmo jeito dentro da sessão. Preferências do aparelho
+   (notificações, tema, erros, versão vista) seguem como antes. */
+const memoriaDemo = Object.create(null);   // chave -> JSON (só demo)
+const CHAVES_DEMO_MEMORIA = new Set([
+  "perfil", "entradaPendente", "nomeAdm", "nomeAdmLembrado",
+  "regiaoCache", "bannersCache", "carrosselCache",
+  "v27EstadoCache", "v28DadosGuardados", "v28ConvitePendente",
+  "v28MeuPendente", "v28TimeTorcida",
+  "filaInscricoes",   // = CHAVE_FILA_INSCRICAO (declarada abaixo)
+  "torneioV2", "torneioAssinaturaCentral", "torneioExcluidoEm",
+]);
+function chaveDemoMemoria(k) {
+  return DEMO && (CHAVES_DEMO_MEMORIA.has(k)
+    || k.startsWith("msgVistaTs") || k.startsWith("msgAdmVistaTs")
+    || k.startsWith("v27InscricoesVistas_") || k.startsWith("v27Lembrete_"));
+}
 const LS = {
-  get(k, padrao) { try { const v = localStorage.getItem("fju_" + k); return v === null ? padrao : JSON.parse(v); } catch (e) { return padrao; } },
-  set(k, v) { try { localStorage.setItem("fju_" + k, JSON.stringify(v)); } catch (e) {} },
-  del(k) { try { localStorage.removeItem("fju_" + k); } catch (e) {} },
+  get(k, padrao) {
+    if (chaveDemoMemoria(k)) {
+      try { return k in memoriaDemo ? JSON.parse(memoriaDemo[k]) : padrao; }
+      catch (e) { return padrao; }
+    }
+    try { const v = localStorage.getItem("fju_" + k); return v === null ? padrao : JSON.parse(v); } catch (e) { return padrao; }
+  },
+  set(k, v) {
+    if (chaveDemoMemoria(k)) {
+      try { memoriaDemo[k] = JSON.stringify(v); } catch (e) {}
+      return;
+    }
+    try { localStorage.setItem("fju_" + k, JSON.stringify(v)); } catch (e) {}
+  },
+  del(k) {
+    if (chaveDemoMemoria(k)) { delete memoriaDemo[k]; return; }
+    try { localStorage.removeItem("fju_" + k); } catch (e) {}
+  },
 };
 /* Segurança (v2.11): senha/código NUNCA fica guardado neste aparelho,
    nem ofuscado — só o NOME do ADM pode ser lembrado. Apaga o que
@@ -309,6 +384,38 @@ const LS = {
 ["lembrar_adm", "lembrar_lider", "lembrar_dono"].forEach(k => LS.del(k));
 function guardarNomeAdmLembrado(nome) { LS.set("nomeAdmLembrado", nome || ""); }
 function lerNomeAdmLembrado() { return LS.get("nomeAdmLembrado", "") || ""; }
+/* Sair/trocar de conta: nada da conta anterior fica neste aparelho —
+   papel, região, fila de inscrição, torneio, perfil e caches das
+   Novidades (v27/v28) são apagados. */
+function limparSessaoLocal() {
+  S.user = null; S.perfil = null; S.regiao = null;
+  S.banner = null; S.banners = []; S.carrossel = [];
+  S.papel = null; S.nomeAdm = ""; S.ehDono = false; S.donoCodigoOk = false;
+  S.pendenteTime = null;
+  torneioVelhoCentral = null; torneioVelhoConferidoUid = "";
+  torneioRegiaoAutoChave = ""; torneioRegiaoAutoStatus = "";
+  pilhaSite.length = 0;
+  ["perfil", "regiaoCache", "bannersCache", "carrosselCache",
+   CHAVE_FILA_INSCRICAO, "filaFeedback", "torneioV2", "torneioAssinaturaCentral",
+   "torneioExcluidoEm", "nomeAdm", "entradaPendente",
+   "v27EstadoCache", "v28DadosGuardados", "v28ConvitePendente",
+   "v28MeuPendente", "v28TimeTorcida"].forEach(k => LS.del(k));
+  /* chaves com sufixo (v27InscricoesVistas_<região> etc.);
+     na demo limpa só a memória, sem tocar no aparelho */
+  try {
+    if (DEMO) {
+      Object.keys(memoriaDemo)
+        .filter(k => k.startsWith("v27") || k.startsWith("v28"))
+        .forEach(k => delete memoriaDemo[k]);
+    } else {
+      Object.keys(localStorage)
+        .filter(k => k.startsWith("fju_v27") || k.startsWith("fju_v28"))
+        .forEach(k => localStorage.removeItem(k));
+    }
+  } catch (e) {}
+  atualizarSeloPendencias(0);
+  if (window.V27 && V27.trocarRegiao) V27.trocarRegiao();
+}
 
 /* ---------------- erros: registro local + envio à central ---------------- */
 function registrarErro(telaNome, mensagem) {
@@ -325,12 +432,20 @@ async function enviarErros() {
   for (const e of pendentes) {
     try {
       const uid = S.user ? S.user.uid : "anonimo";
-      await dbSet(`erros/${uid}_${e.criadoEm}`, {
-        uid, nome: (S.perfil && S.perfil.nomeCompleto) || "", regiao: (S.perfil && S.perfil.regiaoNome) || "",
-        regiaoId: (S.perfil && S.perfil.regiaoId) || "", versao: VERSAO_SITE, tela: e.tela.slice(0, 40),
-        mensagem: limparErro(e.mensagem), criadoEm: e.criadoEm, dataHora: e.dataHora.slice(0, 40),
+      /* anônimo manda SÓ o mínimo que a regra aceita (sem nome/
+         região); logado mantém nome/região/regiaoId */
+      const docErro = {
+        uid, versao: VERSAO_SITE, tela: String(e.tela || "").slice(0, 40),
+        mensagem: limparErro(e.mensagem), criadoEm: e.criadoEm,
+        dataHora: String(e.dataHora || "").slice(0, 40),
         expireAt: expiraEm(30),
+      };
+      if (S.user) Object.assign(docErro, {
+        nome: String((S.perfil && S.perfil.nomeCompleto) || "").slice(0, 120),
+        regiao: String((S.perfil && S.perfil.regiaoNome) || "").slice(0, 80),
+        regiaoId: String((S.perfil && S.perfil.regiaoId) || "").slice(0, 80),
       });
+      await dbSet(`erros/${uid}_${e.criadoEm}`, docErro);
       e.enviado = true;
     } catch (err) { ok = false; break; }
   }
@@ -498,9 +613,12 @@ async function dbBatch(ops) {
    modalidade/gênero (individual, capitão e jogador contam).
    Inscrição e contador sobem no MESMO lote atômico (+1; remoção -1);
    id individual determinístico ind_{modalidade}_{genero}_{uid} e
-   marcador capitaes/{modalidade}_{genero}_{uid} (create-only) barram
-   duplicado/toque duplo. Bloqueio por limite vale na individual;
-   na equipe a vaga continua sendo o tamanho do time. */
+   marcadores capitaes/{modalidade}_{genero}_{uid} e
+   jogadores/{modalidade}_{genero}_{uid} (create-only, no mesmo lote
+   de criar o time p/ o capitão e de entrar p/ o jogador) barram
+   duplicado/toque duplo e uma pessoa em dois times da mesma
+   modalidade/gênero. Remover jogador/excluir time apaga os
+   marcadores dos removidos no mesmo lote/transação. */
 function chaveContador(modalidade, genero) {
   return slug(modalidade) + "_" + (genero === "feminino" ? "feminino" : "masculino");
 }
@@ -510,11 +628,49 @@ function idInscricaoIndividual(modalidade, genero, uid) {
 function pathMarcadorCapitao(regiaoId, modalidade, genero, uid) {
   return `regioes/${regiaoId}/capitaes/${chaveContador(modalidade, genero)}_${uid}`;
 }
+function pathMarcadorJogador(regiaoId, modalidade, genero, uid) {
+  return `regioes/${regiaoId}/jogadores/${chaveContador(modalidade, genero)}_${uid}`;
+}
+/* Marcador único (capitaes/ ou jogadores/): só estes campos. */
+function dadosMarcador(uid, modalidade, genero, codigo, criadoEm) {
+  return { uid, modalidadeId: slug(modalidade),
+    genero: genero === "feminino" ? "feminino" : "masculino",
+    codigo, criadoEm };
+}
+/* Teto de pessoas da MODALIDADE/gênero no contador, SEPARADO do
+   tamanho de um time (igual Regras.tetoModalidade do app): base =
+   vagas configuradas (individual = vagas; equipe = tamanho do
+   time), sem configuração vale 12; individual = base, equipe =
+   base x 32 times — um time cheio nunca lota a modalidade. */
+const MAX_TIMES_POR_MODALIDADE = 32;
+function tetoModalidade(modalidade, vagasConfiguradas) {
+  const base = vagasConfiguradas > 0
+    ? Math.floor(vagasConfiguradas) : 12;
+  return ehModalidadeIndividual(modalidade) ? base
+    : base * MAX_TIMES_POR_MODALIDADE;
+}
 function opContador(regiaoId, modalidade, genero, delta, vagas) {
   return { tipo: "incrementSet",
     path: `regioes/${regiaoId}/contadores/${chaveContador(modalidade, genero)}`,
     campo: "total", valor: delta,
     dados: { vagas, atualizadoEm: Date.now() } };
+}
+/* Melhoria 5: abriu vaga (remover jogador/excluir time/inscrição) —
+   pede o aviso ao próximo da lista de espera da modalidade/gênero.
+   Quem resolve quem é o próximo (e confere se a vaga continua aberta
+   e se já não foi avisado) é o remetente existente, lendo a lista da
+   liderança: aqui só entra o pedido na filaPush, sem servidor novo e
+   sem inscrever ninguém automaticamente — a pessoa confirma se
+   inscrevendo. Falha aqui nunca desfaz a remoção já feita. */
+function avisarVagaEspera(regiaoId, modalidade, genero) {
+  if (DEMO || !regiaoId || !modalidade) return;
+  const agora = Date.now();
+  dbSet("filaPush/vaga_" + regiaoId + "_" + chaveContador(modalidade, genero)
+      + "_" + agora, {
+    regiaoId, tipo: "vaga", modalidade,
+    genero: genero === "feminino" ? "feminino" : "masculino",
+    criadoEm: agora, expireAt: expiraEm(7),
+  }).catch(() => {});
 }
 async function contadorAtual(regiaoId, modalidade, genero) {
   try {
@@ -530,36 +686,251 @@ async function contadorAtual(regiaoId, modalidade, genero) {
 const CHAVE_FILA_INSCRICAO = "filaInscricoes";
 let processandoFilaInscricao = false;
 function filaInscricoes() { return LS.get(CHAVE_FILA_INSCRICAO, []) || []; }
-function guardarFilaInscricoes(fila) { LS.set(CHAVE_FILA_INSCRICAO, fila.slice(0, 20)); }
+const MAX_FILA_INSCRICAO = 20;
+function guardarFilaInscricoes(fila) { LS.set(CHAVE_FILA_INSCRICAO, fila.slice(0, MAX_FILA_INSCRICAO)); }
+/* Melhoria 2 (2026-12-31): pendente velha expira em 7 dias — só o
+   item da fila local (nunca uma inscrição já confirmada na central,
+   que nem fica na fila). Item sem criadoEm (formato antigo) ganha o
+   prazo a partir da primeira conferência, nunca some de surpresa. */
+const FILA_INSCRICAO_EXPIRA_MS = 7 * 86400e3;
+function itemFilaExpirado(item, agora) {
+  const criado = Number(item && item.criadoEm) || 0;
+  return criado > 0 && (agora || Date.now()) - criado > FILA_INSCRICAO_EXPIRA_MS;
+}
+function rotuloItemFila(item) {
+  if (!item) return "Inscrição";
+  if (item.rotulo) return item.rotulo;
+  const mod = item.modalidade || "modalidade";
+  return item.tipo === "capitao" ? "time de " + mod
+    : item.tipo === "jogador" ? "entrada no time de " + mod
+    : mod + " (" + rotuloGenero(item.genero).toLowerCase() + ")";
+}
+/* Motivo honesto do pendente, p/ a tela "Minhas inscrições". */
+function motivoItemFila(item, agora) {
+  const criado = Number(item && item.criadoEm) || 0;
+  const dias = criado ? Math.floor(((agora || Date.now()) - criado) / 86400e3) : 0;
+  const desde = criado
+    ? (dias <= 0 ? "desde hoje" : dias === 1 ? "desde ontem"
+       : "há " + dias + " dias") : "";
+  const tentativas = Number(item && item.tentativas) || 0;
+  let motivo = "Aguardando confirmação da central"
+    + (desde ? " (" + desde + ")" : "")
+    + " — reenvia sozinha quando a internet voltar.";
+  if (item && item.ultimoErro)
+    motivo += " Última falha: " + item.ultimoErro + ".";
+  else if (tentativas > 0)
+    motivo += " Já tentou " + tentativas + (tentativas === 1 ? " vez" : " vezes") + " sem confirmar.";
+  if (criado)
+    motivo += " Se não confirmar em 7 dias, sai da fila sozinha"
+      + " (aí é só se inscrever de novo).";
+  return motivo;
+}
+/* Tira da fila o pendente vencido (>7 dias) e avisa a pessoa.
+   Chamado ao abrir/processar; devolve quantos expiraram. */
+function expirarFilaInscricoes() {
+  const agora = Date.now();
+  const fila = filaInscricoes();
+  let mudou = false;
+  const restantes = [];
+  for (const item of fila) {
+    if (!item.criadoEm) { item.criadoEm = agora; mudou = true; }
+    if (itemFilaExpirado(item, agora)
+        && (!S.user || !item.uid || item.uid === S.user.uid)) {
+      toast("Uma inscrição aguardando há mais de 7 dias expirou e saiu"
+        + " da fila (" + rotuloItemFila(item) + "). Nada foi confirmado:"
+        + " inscreva-se de novo com internet.");
+      mudou = true;
+      continue;
+    }
+    restantes.push(item);
+  }
+  if (mudou) guardarFilaInscricoes(restantes);
+  return restantes;
+}
+/* Cancelar a PRÓPRIA inscrição pendente (melhoria 2): sai da fila
+   local e não reenvia mais. Se o envio já estiver em andamento neste
+   instante, a central pode confirmar mesmo assim — a tela avisa. */
+function cancelarItemFila(id) {
+  const fila = filaInscricoes();
+  const item = fila.find(i => i.id === id);
+  if (!item) return false;
+  if (item.uid && S.user && item.uid !== S.user.uid) return false;
+  guardarFilaInscricoes(fila.filter(i => i.id !== id));
+  return true;
+}
+/* Devolve false quando a fila está cheia: quem chama AVISA a pessoa
+   (nada some em silêncio fingindo que ficou guardado). */
 function enfileirarInscricao(item) {
   const fila = filaInscricoes().filter(i => i.id !== item.id);
-  fila.push(Object.assign({ criadoEm: Date.now(), tentativas: 0 }, item));
+  if (fila.length >= MAX_FILA_INSCRICAO) {
+    toast("A fila de inscrições aguardando confirmação está cheia ("
+      + MAX_FILA_INSCRICAO + "). Conecte à internet para ela esvaziar "
+      + "antes de se inscrever de novo.");
+    return false;
+  }
+  fila.push(Object.assign({ criadoEm: Date.now(), tentativas: 0,
+    uid: S.user ? S.user.uid : "" }, item));
   guardarFilaInscricoes(fila);
+  return true;
+}
+/* Fila gravada por versão antiga do site (ops sem marcador de
+   jogador, sem modalidadeId/individual e contador com vagas =
+   tamanho do time): completa no reenvio, sem mexer em lote novo
+   (que já nasce completo — marcador presente não duplica nem
+   multiplica o teto de novo). */
+function normalizarOpsFila(item) {
+  const ops = (item && item.ops) || [];
+  let loteAntigo = false;
+  for (const op of ops) {
+    if (op.tipo !== "set" || !op.dados) continue;
+    if (/\/times\/[^/]+$/.test(op.path) && op.dados.modalidade) {
+      if (!op.dados.modalidadeId)
+        op.dados.modalidadeId = slug(op.dados.modalidade);
+      if (typeof op.dados.individual !== "boolean")
+        op.dados.individual =
+          op.path.split("/").pop().startsWith("ind_");
+    }
+    if (/\/timesPublicos\/[^/]+$/.test(op.path) && op.dados.modalidade) {
+      if (!op.dados.modalidadeId)
+        op.dados.modalidadeId = slug(op.dados.modalidade);
+      if (typeof op.dados.individual !== "boolean")
+        op.dados.individual = false;
+    }
+  }
+  const temMarcadorJogador = ops.some(op =>
+    /\/jogadores\/[^/]+$/.test(op.path || ""));
+  if (!temMarcadorJogador) {
+    const opCap = ops.find(op => op.tipo === "set"
+      && /\/capitaes\/[^/]+$/.test(op.path || ""));
+    const opJog = ops.find(op => op.tipo === "arrayUnion"
+      && /\/times\/[^/]+$/.test(op.path || ""));
+    if (opCap && opCap.dados) {
+      ops.push({ tipo: "set",
+        path: opCap.path.replace("/capitaes/", "/jogadores/"),
+        dados: Object.assign({}, opCap.dados) });
+      loteAntigo = true;
+    } else if (opJog) {
+      const opCont = ops.find(op =>
+        /\/contadores\/[^/]+$/.test(op.path || ""));
+      const uid = item.uid || item.conferirJogadorUid
+        || (opJog.valor && opJog.valor.uid) || "";
+      const chave = opCont ? opCont.path.split("/").pop() : "";
+      const genero = chave.endsWith("_feminino")
+        ? "feminino" : "masculino";
+      const modalidadeId = chave.slice(0,
+        chave.length - genero.length - 1);
+      if (uid && modalidadeId) {
+        ops.push({ tipo: "set",
+          path: opJog.path.replace(/\/times\/[^/]+$/,
+            "/jogadores/" + chave + "_" + uid),
+          dados: { uid, modalidadeId, genero,
+            codigo: opJog.path.split("/").pop(),
+            criadoEm: item.criadoEm || Date.now() } });
+        loteAntigo = true;
+      }
+    }
+  }
+  if (loteAntigo) {
+    for (const op of ops) {
+      if (!/\/contadores\/[^/]+$/.test(op.path || "")
+          || !op.dados || !(op.dados.vagas > 0)) continue;
+      const chave = op.path.split("/").pop();
+      const modalidadeId = chave.replace(/_(masculino|feminino)$/, "");
+      const m = window.MODALIDADES.find(x =>
+        slug(x.nome) === modalidadeId);
+      if (m) op.dados.vagas = tetoModalidade(m.nome, op.dados.vagas);
+    }
+  }
+  return ops;
+}
+/* Espera crescente (multidão 2026-12-31): item que ficou na fila por
+   falha de rede tenta de novo sozinho com espera que dobra (30 s, 1, 2,
+   4 min... teto 10 min), além de abrir o site / voltar a internet —
+   assim mil aparelhos não martelam a central ao mesmo tempo. */
+let timerReenvioFila = null;
+function agendarReenvioFilaInscricoes(restantes) {
+  if (timerReenvioFila || DEMO || !S.user) return;
+  const meus = (restantes || []).filter(i => !i.uid || i.uid === S.user.uid);
+  if (!meus.length) return;
+  const tentativas = Math.max(...meus.map(i => i.tentativas || 0));
+  const espera = Math.min(30000 * Math.pow(2, Math.min(4, tentativas)), 600000);
+  timerReenvioFila = setTimeout(() => {
+    timerReenvioFila = null;
+    processarFilaInscricoes().catch(() => {});
+  }, espera);
 }
 async function processarFilaInscricoes() {
   if (processandoFilaInscricao || DEMO || !S.user) return;
-  let fila = filaInscricoes();
+  let fila = expirarFilaInscricoes();
   if (!fila.length) return;
   processandoFilaInscricao = true;
   try {
     const restantes = [];
+    /* Recusa definitiva da central não fica travando a fila para
+       sempre: sai da fila e a pessoa é avisada para se inscrever
+       de novo. Falha de rede tenta de novo, com teto de tentativas. */
+    const recusasDefinitivas = ["permission-denied", "invalid-argument",
+      "failed-precondition", "already-exists", "not-found"];
     for (const item of fila) {
+      /* cancelada pela pessoa enquanto a fila processava: não envia */
+      if (!filaInscricoes().some(i => i.id === item.id)) continue;
+      if (item.uid && item.uid !== S.user.uid) { restantes.push(item); continue; }
       try {
-        if (item.conferirPath && await dbGet(item.conferirPath)) {
+        /* Reenvio NÃO infla: se a inscrição já está na central (a
+           resposta se perdeu), não repete o lote — os incrementos
+           de membros/contador não rodam de novo. Jogador confere o
+           próprio uid dentro do time. */
+        let jaSubiu = false;
+        try {
+          if (item.conferirJogadorUid && item.conferirPath) {
+            const time = await dbGet(item.conferirPath);
+            jaSubiu = !!(time && (time.jogadores || [])
+              .some(j => j && j.uid === item.conferirJogadorUid));
+          } else if (item.conferirPath) {
+            jaSubiu = !!(await dbGet(item.conferirPath));
+          }
+        } catch (e) {
+          /* não deu para conferir (ex.: sem leitura do time): não
+             repete o lote às cegas (inflaria) nem chama de recusado;
+             tenta de novo na próxima, com teto de tentativas. */
+          throw Object.assign(new Error("conferir falhou"),
+            { code: "fju-conferir-falhou" });
+        }
+        if (jaSubiu) {
           toast("Inscrição confirmada na central: " + item.rotulo);
           continue;
         }
-        await dbBatch(item.ops);
+        await dbBatch(normalizarOpsFila(item));
         toast("Inscrição confirmada na central: " + item.rotulo);
       } catch (e) {
         item.tentativas = (item.tentativas || 0) + 1;
-        restantes.push(item);
+        item.ultimoErro = (e && e.code) === "fju-conferir-falhou"
+          ? "não deu para conferir na central (internet)"
+          : "a central não respondeu (internet)";
+        if (recusasDefinitivas.includes(e && e.code)) {
+          toast("A central recusou esta inscrição (" + item.rotulo
+            + "). Ela saiu da fila: confira as vagas e inscreva-se de novo.");
+        } else if (item.tentativas >= 8) {
+          toast("Não consegui confirmar esta inscrição (" + item.rotulo
+            + ") depois de várias tentativas. Ela saiu da fila: "
+            + "inscreva-se de novo com internet.");
+        } else restantes.push(item);
       }
     }
-    guardarFilaInscricoes(restantes);
+    /* cancelamento feito durante o processamento não ressuscita */
+    const aindaNaFila = new Set(filaInscricoes().map(i => i.id));
+    const finais = restantes.filter(i => aindaNaFila.has(i.id));
+    guardarFilaInscricoes(finais);
+    agendarReenvioFilaInscricoes(finais);
   } finally { processandoFilaInscricao = false; }
 }
-window.addEventListener("online", () => { processarFilaInscricoes().catch(() => {}); });
+/* Internet voltou: reenvia tudo que estava aguardando neste aparelho —
+   inscrição, feedback e relatório de erro (multidão 2026-12-31). */
+window.addEventListener("online", () => {
+  processarFilaInscricoes().catch(() => {});
+  processarFilaFeedback().catch(() => {});
+  enviarErros().catch(() => {});
+});
 function telaInscricaoAguardando(rotulo) {
   voltandoSite = true;
   try { S.telaAtual = "inscAguardando"; } finally { voltandoSite = false; }
@@ -577,6 +948,111 @@ function telaInscricaoAguardando(rotulo) {
     </div>`;
   $("#aguard-inicio").onclick = telaInicio;
   window.scrollTo(0, 0);
+}
+/* Melhoria 2: minhas inscrições aguardando — a pessoa vê os próprios
+   pendentes (fila local v2.11 + lista de espera), o motivo de cada
+   um, pode cancelar o próprio pendente e vê o prazo de expiração.
+   Confirmada não aparece aqui (não fica na fila). */
+function minhaEsperaGuardada() {
+  try {
+    const cache = LS.get("v28DadosGuardados", null);
+    const meu = cache && cache.meu;
+    const espera = meu && meu.espera;
+    if (!espera || !espera.modalidade) return null;
+    const lista = (cache.estado && cache.estado.espera) || [];
+    const nome = (S.perfil && S.perfil.nomeCompleto) || meu.nome || "";
+    const confirmada = lista.some(e =>
+      slug(e.nome || "") === slug(nome)
+      && slug(e.modalidade || "") === slug(espera.modalidade)
+      && (e.genero || "masculino") === (espera.genero || "masculino"));
+    const aviso = LS.get("avisoVagaEspera", null);
+    return { modalidade: espera.modalidade, genero: espera.genero || "masculino",
+      ts: espera.ts || 0, confirmada,
+      avisoVagaEm: aviso && aviso.regiaoId === (S.perfil && S.perfil.regiaoId)
+        && slug(aviso.modalidade || "") === slug(espera.modalidade)
+        ? (aviso.avisoVagaEm || 0) : 0 };
+  } catch (e) { return null; }
+}
+function htmlCartaoMinhasAguardando() {
+  const fila = expirarFilaInscricoes()
+    .filter(i => !S.user || !i.uid || i.uid === S.user.uid);
+  const espera = minhaEsperaGuardada();
+  if (!fila.length && !espera) return "";
+  const total = fila.length + (espera ? 1 : 0);
+  return `<div class="cartao">
+    <h2>${icone("hourglass_top")} Minhas inscrições aguardando</h2>
+    <p class="sub">${total === 1 ? "1 pendente" : total + " pendentes"}:
+      ${fila.length ? fila.length + " aguardando confirmação da central" : ""}${fila.length && espera ? " e " : ""}${espera
+        ? (espera.avisoVagaEm ? "abriu vaga na sua lista de espera!"
+           : "lista de espera de " + esc(espera.modalidade)) : ""}.</p>
+    <div class="linha-botoes">
+      <button class="btn pequeno" id="ini-minhas-aguardando">Ver minhas inscrições aguardando</button>
+    </div></div>`;
+}
+function ligarCartaoMinhasAguardando() {
+  const b = $("#ini-minhas-aguardando");
+  if (b) b.onclick = telaMinhasInscricoesAguardando;
+}
+function telaMinhasInscricoesAguardando() {
+  S.telaAtual = "minhasAguardando"; mostrarTopo(true);
+  const fila = expirarFilaInscricoes()
+    .filter(i => !S.user || !i.uid || i.uid === S.user.uid);
+  const espera = minhaEsperaGuardada();
+  tela.innerHTML = `
+    ${faixa(icone("hourglass_top") + "Minhas inscrições aguardando",
+      "Só os seus pendentes — confirmada não fica aqui")}
+    ${fila.length ? fila.map(item => `<div class="cartao">
+      <h2>${esc(rotuloItemFila(item))}</h2>
+      <p class="sub">${esc(motivoItemFila(item))}</p>
+      <div class="linha-botoes">
+        <button class="btn pequeno" data-reenviar-fila="1">Tentar enviar agora</button>
+        <button class="btn pequeno perigo" data-cancelar-fila="${esc(item.id)}">Cancelar esta inscrição pendente</button>
+      </div></div>`).join("")
+    : `<div class="cartao"><p class="sub">Nenhuma inscrição aguardando
+        confirmação neste aparelho. Quando a internet falhar numa
+        inscrição, ela aparece aqui com o motivo.</p></div>`}
+    ${espera ? `<div class="cartao">
+      <h2>${icone("hourglass_top")} Lista de espera — ${esc(espera.modalidade)}
+        (${esc(rotuloGenero(espera.genero).toLowerCase())})</h2>
+      <p class="sub">${espera.avisoVagaEm
+        ? "<strong>Abriu vaga!</strong> Você foi avisado e é a sua vez:"
+          + " confirme se inscrevendo na modalidade (a vaga não fica"
+          + " guardada sozinha)."
+        : espera.confirmada
+          ? "Você está na lista de espera, aguardando abrir vaga."
+            + " Quando abrir, você é avisado aqui e por notificação."
+          : "Pedido enviado, aguardando a liderança confirmar você"
+            + " na lista de espera."}</p>
+      <div class="linha-botoes">
+        ${espera.avisoVagaEm
+          ? `<button class="btn pequeno" id="aguard-inscrever">Ir para a inscrição</button>` : ""}
+        <button class="btn pequeno claro" id="aguard-espera-eventos">Ver lista de espera</button>
+      </div></div>` : ""}
+    <button class="btn branco" id="aguard-voltar">Voltar ao início</button>`;
+  tela.querySelectorAll("[data-cancelar-fila]").forEach(b => {
+    b.onclick = () => confirmar("Cancelar esta inscrição pendente?",
+      "Ela sai da fila deste aparelho e não será enviada. Nada foi "
+      + "confirmado na central. Se o envio já estiver acontecendo neste "
+      + "instante, a central ainda pode confirmar — confira depois.",
+      () => {
+        if (cancelarItemFila(b.dataset.cancelarFila))
+          toast("Inscrição pendente cancelada.");
+        telaMinhasInscricoesAguardando();
+      });
+  });
+  tela.querySelectorAll("[data-reenviar-fila]").forEach(b => {
+    b.onclick = () => { toast("Reenviando…"); processarFilaInscricoes().catch(() => {}); };
+  });
+  const bInscrever = $("#aguard-inscrever");
+  if (bInscrever) bInscrever.onclick = () =>
+    telaEscolhaGenero(espera.modalidade);
+  const bEventos = $("#aguard-espera-eventos");
+  if (bEventos) bEventos.onclick = () => {
+    if (window.V27 && V27.abrir) V27.abrir("eventos");
+    else toast("Novidades ainda carregando. Tente de novo em instantes.");
+  };
+  $("#aguard-voltar").onclick = () => voltarSite() || telaInicio();
+  rolarTopoOuPreservar();
 }
 /* anti-duplo-clique: trava o botão/formulário até terminar */
 function travarEnvio(botao, texto) {
@@ -598,11 +1074,53 @@ function destravarEnvio(botao, texto) {
    celular voltam para a tela anterior; no início, o voltar sai. */
 const pilhaSite = [];
 let voltandoSite = false, telaAtualSite = S.telaAtual;
+/* Rolagem por tela: redesenhar a MESMA tela (apagar foto do
+   carrossel, salvar, sincronizar...) NÃO joga a pessoa pro topo —
+   a posição é guardada e restaurada. Voltar também restaura onde
+   a pessoa estava no destino. Tela nova abre no topo. Igual ao app. */
+const rolagemPorTelaSite = {};
+let redesenhoMesmaTelaSite = false, rolagemAntesRedesenhoSite = 0;
+function rolarTopoOuPreservar() {
+  if (redesenhoMesmaTelaSite && rolagemAntesRedesenhoSite > 0) {
+    const y = rolagemAntesRedesenhoSite;
+    redesenhoMesmaTelaSite = false;
+    window.scrollTo(0, y);
+    requestAnimationFrame(() => window.scrollTo(0, y));
+    return;
+  }
+  redesenhoMesmaTelaSite = false;
+  if (voltandoSite && rolagemPorTelaSite[telaAtualSite] > 0) {
+    const y = rolagemPorTelaSite[telaAtualSite];
+    window.scrollTo(0, y);
+    requestAnimationFrame(() => window.scrollTo(0, y));
+    return;
+  }
+  window.scrollTo(0, 0);
+}
 Object.defineProperty(S, "telaAtual", {
   get() { return telaAtualSite; },
   set(nova) {
-    if (nova === telaAtualSite) return;
+    if (nova === telaAtualSite) {
+      /* redesenho da mesma tela: guarda onde a pessoa está para
+         rolarTopoOuPreservar() restaurar depois do desenho novo
+         (inclusive quando passa por uma tela "carregando" curta,
+         que encolhe a página e perderia a posição) */
+      if (!redesenhoMesmaTelaSite
+          || window.scrollY > rolagemAntesRedesenhoSite) {
+        redesenhoMesmaTelaSite = true;
+        rolagemAntesRedesenhoSite = window.scrollY;
+      }
+      return;
+    }
     const anterior = telaAtualSite;
+    if (anterior) rolagemPorTelaSite[anterior] = window.scrollY;
+    /* voltando para uma tela já visitada: restaura a posição dela
+       (guardada como redesenho, para valer mesmo se a tela passar
+       por um "carregando" curto antes do conteúdo) */
+    if (voltandoSite && rolagemPorTelaSite[nova] > 0) {
+      redesenhoMesmaTelaSite = true;
+      rolagemAntesRedesenhoSite = rolagemPorTelaSite[nova];
+    } else redesenhoMesmaTelaSite = false;
     telaAtualSite = nova;
     if (anterior === "inicio" && nova !== "inicio"
         && typeof pararTimersHome === "function") pararTimersHome();
@@ -625,6 +1143,7 @@ function abrirTelaSite(tela) {
       ? telaConvite(...S.conviteAtual) : telaInicio(),
     inscJogador: () => S.codigoJogadorAtual
       ? telaJogador(S.codigoJogadorAtual) : telaInicio(),
+    minhasAguardando: () => telaMinhasInscricoesAguardando(),
     admin: () => telaAdmin(), adms: () => telaAdms(),
     admInscricoes: () => telaInscricoesAdm(S.filtroInscAdmAtual, S.generoInscAdmAtual),
     erros: () => telaErros(), dono: () => telaDono(),
@@ -711,14 +1230,18 @@ function mostrarTopo(mostrar) {
   if (mostrar && S.perfil) {
     $("#topo-cidade").textContent = S.perfil.regiaoNome;
     const p = $("#btn-perfil");
-    p.innerHTML = S.perfil.fotoPerfil ? `<img src="data:image/jpeg;base64,${S.perfil.fotoPerfil}" alt="">`
-      : S.user && S.user.photoURL ? `<img src="${esc(S.user.photoURL)}" alt="">`
-      : esc((S.perfil.nomeCompleto || "?").trim()[0].toUpperCase());
+    const foto = srcJpeg(S.perfil.fotoPerfil);
+    const fotoGoogle = S.user && /^https:\/\//.test(S.user.photoURL || "")
+      ? S.user.photoURL : "";
+    p.innerHTML = foto ? `<img src="${foto}" alt="">`
+      : fotoGoogle ? `<img src="${esc(fotoGoogle)}" alt="">`
+      : esc(inicialSegura(S.perfil.nomeCompleto));
   }
 }
 function vagasDe(modalidade) {
   const v = S.regiao && S.regiao.vagas;
-  if (v && typeof v[modalidade] === "number") return v[modalidade];
+  if (v && typeof v[modalidade] === "number" && v[modalidade] > 0)
+    return Math.floor(v[modalidade]);
   const m = window.MODALIDADES.find(x => x.nome === modalidade);
   return m ? m.vagas : 12;
 }
@@ -750,9 +1273,12 @@ function seletorCidade(valorInicial) {
 }
 
 /* ---------------- entrada ---------------- */
+let entradaPendenteDemo = null;   // demo nunca grava entrada no aparelho
 function telaEntrada() {
   S.telaAtual = "entrada"; mostrarTopo(false);
-  const pendente = LS.get("entradaPendente", {});
+  if (DEMO) LS.del("entradaPendente");
+  carregarRegioesExtras();   // região nova aparece no seletor
+  const pendente = DEMO ? {} : LS.get("entradaPendente", {});
   const cidadeInicial = (S.pendenteTime && S.pendenteTime.regiaoNome) || pendente.regiaoNome || "";
   tela.innerHTML = `
     <img class="entrada-logo" src="icons/logo.png?v=2" alt="Esportes FJU">
@@ -781,7 +1307,9 @@ function telaEntrada() {
   seletor.el.addEventListener("mudou", conferir);
   conferir();
   botao.onclick = async () => {
-    LS.set("entradaPendente", { nome: nome.value.trim().replace(/\s+/g, " "), regiaoNome: seletor.valor, regiaoId: idRegiao(seletor.valor) });
+    const dadosEntrada = { nome: nome.value.trim().replace(/\s+/g, " "), regiaoNome: seletor.valor, regiaoId: idRegiao(seletor.valor) };
+    if (DEMO) entradaPendenteDemo = dadosEntrada;
+    else LS.set("entradaPendente", dadosEntrada);
     botao.disabled = true; botao.textContent = "Abrindo o Google…";
     try { await entrarComGoogle(); }
     catch (e) {
@@ -816,25 +1344,34 @@ function comTimeout(promessa, ms, reserva) {
   return Promise.race([promessa, new Promise(r => setTimeout(() => r(reserva), ms))]);
 }
 async function depoisDoLogin() {
-  const pendente = LS.get("entradaPendente", null);
-  let perfil = null;
-  try { perfil = await comTimeout(dbGet(`usuarios/${S.user.uid}`), 2500, null); } catch (e) { /* sem internet: usa o guardado */ }
+  const pendente = DEMO ? entradaPendenteDemo : LS.get("entradaPendente", null);
+  entradaPendenteDemo = null;
+  /* Timeout/falha de leitura NÃO é "perfil não existe": sentinela
+     própria, para nunca sobrescrever foto/perfil guardados. */
+  let perfil = null, leituraOk = false;
+  try {
+    const lido = await comTimeout(dbGet(`usuarios/${S.user.uid}`), 2500, undefined);
+    if (lido !== undefined) { perfil = lido; leituraOk = true; }
+  } catch (e) { /* sem internet: usa o guardado, sem apagar nada */ }
   if (pendente && pendente.nome && pendente.regiaoNome) {
-    /* login NUNCA apaga a foto (nem outros campos) já guardados:
-       mescla com o perfil existente e grava com update; set só se
-       o documento ainda não existir. */
     const guardadoLocal = LS.get("perfil", null);
     const base = perfil || (guardadoLocal && guardadoLocal.uid === S.user.uid
       ? guardadoLocal.perfil : null) || {};
-    perfil = Object.assign({}, base, { nomeCompleto: pendente.nome,
+    const campos = { nomeCompleto: pendente.nome,
       email: S.user.email || base.email || "", regiaoId: pendente.regiaoId,
-      regiaoNome: pendente.regiaoNome, atualizadoEm: Date.now() });
-    try { await dbUpdate(`usuarios/${S.user.uid}`, perfil); }
-    catch (e) {
-      if (e && (e.code === "not-found" || /no document/i.test(e.message || "")))
+      regiaoNome: pendente.regiaoNome, atualizadoEm: Date.now() };
+    perfil = Object.assign({}, base, campos);
+    try {
+      /* update só dos campos da entrada: foto e o resto ficam.
+         set (documento novo) só com ausência CONFIRMADA na leitura. */
+      if (leituraOk && !base.nomeCompleto && !Object.keys(base).length)
         await dbSet(`usuarios/${S.user.uid}`, perfil);
-      else if (!base.fotoPerfil) await dbSet(`usuarios/${S.user.uid}`, perfil);
-      /* com foto conhecida e erro de rede: não sobrescreve nada */
+      else await dbUpdate(`usuarios/${S.user.uid}`, campos);
+    } catch (e) {
+      if (leituraOk && e && (e.code === "not-found" || /no document/i.test(e.message || ""))) {
+        try { await dbSet(`usuarios/${S.user.uid}`, perfil); } catch (e2) {}
+      }
+      /* erro de rede/timeout: não sobrescreve nada na central */
     }
     LS.del("entradaPendente");
   } else if (!perfil) {
@@ -856,6 +1393,7 @@ async function depoisDoLogin() {
   conferirSeloPendenciasTopo();
   mostrarAvisoNotif(); sincronizarAssinaturaPush();
   processarFilaInscricoes().catch(() => {});
+  processarFilaFeedback().catch(() => {});
   if (S.pendenteTime) { const p = S.pendenteTime; S.pendenteTime = null; telaJogador(p.codigo); }
   else { telaInicio(); mostrarNovidadesSeAtualizou(); }
 }
@@ -883,65 +1421,81 @@ async function carregarRegiao() {
     const qtdBanners = Math.max(0, Math.min(MAX_BANNERS,
       parseInt(S.regiao.qtdBanners, 10) || 0));
     const versaoBanners = S.regiao.versaoBanners || S.regiao.bannerVersao || 0;
-    const cacheBanners = LS.get("bannersCache", null);
-    if (cacheBanners && cacheBanners.id === id
-        && cacheBanners.versao === versaoBanners && versaoBanners
-        && Array.isArray(cacheBanners.banners)
-        && cacheBanners.banners.length === Math.max(qtdBanners, S.regiao.bannerVersao ? 1 : 0)) {
-      S.banners = cacheBanners.banners;
-      S.banner = S.banners[0] || null;
-    } else if (qtdBanners > 0) {
+    /* Melhoria 6: versão POR foto (bannersVersoes[i] / carrosselVersoes[i]).
+       Região antiga sem bannersVersoes: todas valem versaoBanners
+       (leitura antiga compatível). O cache local guarda foto por
+       versão: ao abrir, só baixa a foto cuja versão mudou — apagar,
+       adicionar ou trocar a ordem não rebaixa as outras. */
+    const versoesBanners = (Array.isArray(S.regiao.bannersVersoes)
+        && S.regiao.bannersVersoes.length >= qtdBanners)
+      ? S.regiao.bannersVersoes.slice(0, qtdBanners)
+      : Array.from({ length: qtdBanners }, () => versaoBanners);
+    S.bannersVersoes = versoesBanners;
+    S.carrosselVersoes = versoes.slice(0, MAX_CARROSSEL);
+    const mapaCache = cache => {
+      const mapa = new Map();
+      if (!cache || cache.id !== id) return mapa;
+      const fotos = cache.banners || cache.imagens || [];
+      const vers = Array.isArray(cache.versoes) ? cache.versoes
+        : fotos.map(() => cache.versao || 0);
+      fotos.forEach((foto, i) => {
+        if (vers[i] && dataUrlJpegValida(foto)) mapa.set(vers[i], foto);
+      });
+      return mapa;
+    };
+    if (qtdBanners > 0) {
+      const cacheMapa = mapaCache(LS.get("bannersCache", null));
       const bans = [];
       for (let i = 0; i < qtdBanners; i++) {
         const idx = i;
+        if (cacheMapa.has(versoesBanners[idx])) {
+          bans[idx] = cacheMapa.get(versoesBanners[idx]);
+          continue;
+        }
         pedidos.push(comTimeout(dbGet(`regioes/${id}/imagens/ban${idx}`), 4000, null)
-          .then(img => { if (img && img.base64) bans[idx] = "data:image/jpeg;base64," + img.base64; })
+          .then(img => { if (img && base64JpegValido(img.base64)) bans[idx] = "data:image/jpeg;base64," + img.base64; })
           .catch(() => {}));
       }
       pedidos.push(Promise.all(pedidos.slice()).then(() => {
         S.banners = bans.filter(Boolean);
         S.banner = S.banners[0] || null;
         if (S.banners.length === qtdBanners)
-          LS.set("bannersCache", { id, versao: versaoBanners, banners: S.banners });
+          LS.set("bannersCache", { id, versao: versaoBanners,
+            versoes: versoesBanners, banners: S.banners });
       }));
     } else if (S.regiao.bannerVersao) pedidos.push(
       comTimeout(dbGet(`regioes/${id}/imagens/banner`), 4000, null)
         .then(img => {
-          if (img && img.base64) {
+          if (img && base64JpegValido(img.base64)) {
             S.banner = "data:image/jpeg;base64," + img.base64;
             S.banners = [S.banner];
-            LS.set("bannersCache", { id, versao: versaoBanners, banners: S.banners });
+            S.bannersVersoes = [S.regiao.bannerVersao];
+            LS.set("bannersCache", { id, versao: versaoBanners,
+              versoes: S.bannersVersoes, banners: S.banners });
           }
         })
         .catch(() => {}));
-    /* carrossel com cache POR VERSÃO (igual aos banners): se as
-       versões guardadas são as mesmas da central, usa o cache local
-       e não baixa as 15 imagens de novo a cada login. */
     const versoesCar = versoes.slice(0, MAX_CARROSSEL);
-    const cacheCar = LS.get("carrosselCache", null);
     const qtdCar = versoesCar.filter(Boolean).length;
-    if (cacheCar && cacheCar.id === id && qtdCar > 0
-        && JSON.stringify(cacheCar.versoes) === JSON.stringify(versoesCar)
-        && Array.isArray(cacheCar.imagens)
-        && cacheCar.imagens.length === qtdCar) {
-      S.carrossel = cacheCar.imagens;
-      await Promise.all(pedidos);
-    } else {
-      const car = [];
-      for (let i = 0; i < versoesCar.length; i++) {
-        if (!versoesCar[i]) continue;
-        const idx = i;
-        pedidos.push(comTimeout(dbGet(`regioes/${id}/imagens/car${idx}`), 4000, null)
-          .then(img => { if (img && img.base64) car[idx] = "data:image/jpeg;base64," + img.base64; })
-          .catch(() => {}));
+    const cacheCarMapa = mapaCache(LS.get("carrosselCache", null));
+    const car = [];
+    for (let i = 0; i < versoesCar.length; i++) {
+      if (!versoesCar[i]) continue;
+      const idx = i;
+      if (cacheCarMapa.has(versoesCar[idx])) {
+        car[idx] = cacheCarMapa.get(versoesCar[idx]);
+        continue;
       }
-      await Promise.all(pedidos);
-      S.carrossel = car.filter(Boolean);
-      if (qtdCar > 0 && S.carrossel.length === qtdCar
-          && S.carrossel.join("").length < 3500000) {
-        LS.set("carrosselCache",
-          { id, versoes: versoesCar, imagens: S.carrossel });
-      }
+      pedidos.push(comTimeout(dbGet(`regioes/${id}/imagens/car${idx}`), 4000, null)
+        .then(img => { if (img && base64JpegValido(img.base64)) car[idx] = "data:image/jpeg;base64," + img.base64; })
+        .catch(() => {}));
+    }
+    await Promise.all(pedidos);
+    S.carrossel = car.filter(Boolean);
+    if (qtdCar > 0 && S.carrossel.length === qtdCar
+        && S.carrossel.join("").length < 3500000) {
+      LS.set("carrosselCache",
+        { id, versoes: versoesCar, imagens: S.carrossel });
     }
   } catch (e) { registrarErro("inicio", "ler imagens: " + (e.message || e)); }
   const vista = LS.get("msgVistaTs_" + id, LS.get("msgVistaTs", 0));
@@ -990,10 +1544,11 @@ function mostrarNovidadesSeAtualizou() {
   if (vista === null) return;           // primeira visita: sem aviso
   abrirModal(`
     <h2>O que tem de novo ${icone("celebration")}</h2>
-    <p class="sub">Novidades da versão 2.11:</p>
+    <p class="sub">Novidades da versão ${VERSAO_SITE_NUM}:</p>
     <ul style="text-align:left;line-height:1.65;margin:0 0 12px;padding-left:20px">
-      <li>Tela inicial na <strong>nova ordem</strong>: vídeo da semana, Conheça os projetos, Novidades e a inscrição nas modalidades por último.</li>
-      <li>As <strong>Novidades aparecem abertas</strong> na tela inicial — parte verde grande, com todos os itens visíveis, sem precisar clicar para abrir.</li>
+      <li>A <strong>rolagem fica onde você estava</strong>: salvar, remover ou voltar não joga mais a tela para o topo.</li>
+      <li>O <strong>vídeo da semana</strong> abre pela capa com o botão de tocar, igual ao aplicativo.</li>
+      <li>Correções de segurança e de acesso da liderança.</li>
     </ul>
     <button class="btn" onclick="fecharModal()">Entendi</button>`);
 }
@@ -1031,9 +1586,10 @@ function mostrarAvisoMenor(idade, regiaoNome) {
    a pessoa é a organizadora. */
 let torneioVelhoCentral = null;      // {uid, dias, atualizadoEm}
 let torneioVelhoConferidoUid = "";   // 1 conferência na central por abertura
+/* Torneio antigo é assunto da liderança: fora da área ADM, só quem
+   já é conhecido como dono/líder/ADM vê o aviso (nunca o público). */
 function ehOrganizadorConhecido() {
-  return !!(DEMO || S.ehDono || S.papel
-    || S.telaAtual === "admin" || S.telaAtual === "torneio"
+  return !!(S.ehDono || S.papel
     || (S.user && S.regiao && S.regiao.liderUid === S.user.uid));
 }
 function diasTorneioVelho() {
@@ -1042,7 +1598,7 @@ function diasTorneioVelho() {
     ? Math.floor((Date.now() - estado.criadoEm) / 86400e3) : 0;
   if (diasLocal > 30 && ehOrganizadorConhecido()) return diasLocal;
   const c = torneioVelhoCentral;
-  if (c && S.user && c.uid === S.user.uid && c.dias > 30
+  if (ehOrganizadorConhecido() && c && S.user && c.uid === S.user.uid && c.dias > 30
       && (!torneioTemConteudo(estado)
         || c.atualizadoEm >= (estado.atualizadoEm || 0))) return c.dias;
   return 0;
@@ -1071,7 +1627,12 @@ function ligarAvisoTorneioVelho() {
   tela.querySelectorAll("[data-abrir-torneio-velho]").forEach(b =>
     b.onclick = () => telaTorneio());
   tela.querySelectorAll("[data-excluir-torneio-velho]").forEach(b =>
-    b.onclick = () => confirmar("Excluir todo o torneio?",
+    b.onclick = async () => {
+      if (!ehOrganizadorConhecido() && !(await papelAtual())) {
+        toast("Só a liderança pode excluir o torneio.");
+        return;
+      }
+      confirmar("Excluir todo o torneio?",
       "Times, PDFs importados e chaveamentos são apagados deste navegador "
       + "e da central (some também do aplicativo). Ao abrir o torneio de "
       + "novo, os times da sua própria região voltam automaticamente.",
@@ -1081,7 +1642,8 @@ function ligarAvisoTorneioVelho() {
         if (S.telaAtual === "torneio") telaTorneio({ interno: true });
         else if (S.telaAtual === "admin") telaAdmin();
         else telaInicio();
-      }));
+      });
+    });
 }
 /* Confere torneios/{uid} na central (1 leitura por abertura, só para
    quem pode ser organizador: dono/líder/ADM ou com torneio neste
@@ -1091,9 +1653,7 @@ async function conferirTorneioVelhoCentral() {
   if (!S.user || DEMO) return;
   if (torneioVelhoConferidoUid === S.user.uid) return;
   if (diasTorneioVelho() > 0) { torneioVelhoConferidoUid = S.user.uid; return; }
-  const estado = estadoTorneio();
-  if (!ehOrganizadorConhecido() && !estado.criadoEm
-      && !torneioTemConteudo(estado)) return;
+  if (!ehOrganizadorConhecido()) return;   // público não confere nem vê
   torneioVelhoConferidoUid = S.user.uid;
   try {
     const doc = await dbGet(`torneios/${S.user.uid}`);
@@ -1148,7 +1708,15 @@ async function conferirAtualizacaoApp() {
     const va = await dbGet("config/versaoApp");
     if (!va || !versaoMaior(va.versao, VERSAO_APP_ATUAL)) return;
     if (S.telaAtual !== "inicio" || $("#aviso-atualizacao")) return;
-    const link = va.link || "https://github.com/caioalmeida555-eng/esportes-fju-app/releases/latest";
+    /* Link de atualização só https do GitHub: campo adulterado na
+       central não vira botão para outro site. */
+    let link = "https://github.com/caioalmeida555-eng/esportes-fju-app/releases/latest";
+    try {
+      const u = new URL(va.link || "");
+      if (u.protocol === "https:"
+          && (u.hostname === "github.com" || u.hostname.endsWith(".github.com")))
+        link = u.href;
+    } catch (e) { /* fica o link padrão */ }
     const div = document.createElement("div");
     div.className = "cartao"; div.id = "aviso-atualizacao";
     div.innerHTML = `<h2>${icone("notifications")} Nova atualização do aplicativo</h2>
@@ -1286,25 +1854,75 @@ function iniciarBannerEmpilhado(pilha) {
 /* Feedback (v2.0): a pessoa escreve na tela inicial e fica salvo na
    central (coleção feedback, só o dono lê). A área do dono mostra os
    últimos 7 dias e apaga os antigos — o reset semanal. Campos exatos
-   das regras: uid, nome, regiao, regiaoId, texto (máx. 1000), ts. */
+   das regras: uid, nome, regiao, regiaoId, texto (máx. 1000), ts.
+   Multidão 2026-12-31: falha de rede não perde o feedback — ele entra
+   na fila deste aparelho (mesma ideia da fila de inscrição) e reenvia
+   sozinho ao abrir o site / voltar a internet. O id do documento é
+   fixo (uid_ts do toque): reenviar grava o mesmo documento, nunca um
+   segundo. expireAt nasce no envio (Timestamp não sobrevive ao
+   localStorage). Igual ao app. */
+const CHAVE_FILA_FEEDBACK = "filaFeedback";
+let processandoFilaFeedback = false;
+function filaFeedback() { return LS.get(CHAVE_FILA_FEEDBACK, []) || []; }
+function enfileirarFeedback(item) {
+  const fila = filaFeedback().filter(i => i.id !== item.id);
+  if (fila.length >= 20) return false;
+  fila.push(Object.assign({ tentativas: 0 }, item));
+  LS.set(CHAVE_FILA_FEEDBACK, fila);
+  return true;
+}
+async function processarFilaFeedback() {
+  if (processandoFilaFeedback || DEMO || !S.user) return;
+  const fila = filaFeedback();
+  if (!fila.length) return;
+  processandoFilaFeedback = true;
+  try {
+    const restantes = [];
+    const recusasDefinitivas = ["permission-denied", "invalid-argument",
+      "failed-precondition", "already-exists", "not-found"];
+    for (const item of fila) {
+      if (item.uid !== S.user.uid) { restantes.push(item); continue; }
+      try {
+        await dbSet(item.id, Object.assign({}, item.doc,
+          { expireAt: expiraEm(7) }));
+      } catch (e) {
+        item.tentativas = (item.tentativas || 0) + 1;
+        if (!recusasDefinitivas.includes(e && e.code)
+            && item.tentativas < 8) restantes.push(item);
+      }
+    }
+    LS.set(CHAVE_FILA_FEEDBACK, restantes);
+  } finally { processandoFilaFeedback = false; }
+}
 async function enviarFeedback(textoBruto, botao) {
   const texto = (textoBruto || "").trim().slice(0, 1000);
   if (texto.length < 3) { toast("Escreva seu feedback primeiro."); return false; }
   if (!S.user || !S.perfil) { toast("Entre com sua conta para enviar o feedback."); return false; }
   if (botao) { botao.disabled = true; botao.textContent = "Enviando…"; }
+  const ts = Date.now();
+  const doc = {
+    uid: S.user.uid,
+    nome: (S.perfil.nomeCompleto || "").slice(0, 120),
+    regiao: (S.perfil.regiaoNome || "").slice(0, 80),
+    regiaoId: (S.perfil.regiaoId || "").slice(0, 80),
+    texto, ts,
+  };
   try {
-    const ts = Date.now();
-    await dbSet(`feedback/${S.user.uid}_${ts}`, {
-      uid: S.user.uid,
-      nome: (S.perfil.nomeCompleto || "").slice(0, 120),
-      regiao: (S.perfil.regiaoNome || "").slice(0, 80),
-      regiaoId: (S.perfil.regiaoId || "").slice(0, 80),
-      texto, ts, expireAt: expiraEm(7),
-    });
+    await dbSet(`feedback/${S.user.uid}_${ts}`,
+      Object.assign({}, doc, { expireAt: expiraEm(7) }));
     toast("Feedback enviado! Obrigado por ajudar o projeto.");
     return true;
   } catch (e) {
     registrarErro("inicio", "enviar feedback: " + (e.code || "") + " " + (e.message || e));
+    const recusasDefinitivas = ["permission-denied", "invalid-argument",
+      "failed-precondition", "already-exists", "not-found"];
+    if (!DEMO && !recusasDefinitivas.includes(e && e.code)
+        && enfileirarFeedback({ id: `feedback/${S.user.uid}_${ts}`,
+             uid: S.user.uid, doc })) {
+      toast("Sem internet agora: seu feedback ficou guardado neste "
+        + "aparelho e reenvia sozinho quando a internet voltar.");
+      return true;   /* guardado: limpa o campo, sem fingir que subiu */
+    }
     toast("Não consegui enviar agora. Confira a internet e tente de novo.");
     return false;
   } finally {
@@ -1316,8 +1934,8 @@ async function enviarFeedback(textoBruto, botao) {
 function telaInicio() {
   S.telaAtual = "inicio"; mostrarTopo(true);
   const r = S.regiao || {};
-  const banners = (S.banners && S.banners.length) ? S.banners
-    : (S.banner ? [S.banner] : []);
+  const banners = ((S.banners && S.banners.length) ? S.banners
+    : (S.banner ? [S.banner] : [])).filter(dataUrlJpegValida);
   const bannerHtml = banners.length > 1
     ? `<div class="banner-pilha" id="banner-pilha" aria-label="Banners do evento">
          <div class="banner-cartas">${banners.map((src, i) =>
@@ -1331,7 +1949,7 @@ function telaInicio() {
          <strong>CAMPEONATO<br>FJU</strong><span>O banner do evento aparece aqui</span></div></div>`;
   const msgHtml = r.mensagem ? `
     <div class="cartao msg-lider">
-      <div class="avatar">${r.liderFoto ? `<img src="data:image/jpeg;base64,${r.liderFoto}" alt="">` : "L"}</div>
+      <div class="avatar">${srcJpeg(r.liderFoto) ? `<img src="${srcJpeg(r.liderFoto)}" alt="">` : "L"}</div>
       <div><h2>Mensagem do líder</h2><div class="hora">${esc(horaMensagem(r.mensagemTs))}</div>
       <p class="texto">${esc(r.mensagem)}</p></div>
     </div>` : "";
@@ -1351,19 +1969,27 @@ function telaInicio() {
       </div>
       <p class="texto">${esc(r.mensagemAdm || "Nenhum recado do ADM por enquanto.")}</p>
     </div>`;
-  const carHtml = S.carrossel.length ? `
-    <div class="carrossel" id="carrossel">${S.carrossel.map(src => `<figure><img src="${src}" alt="Foto do evento" loading="lazy"></figure>`).join("")}</div>
-    <div class="pontinhos" id="pontinhos">${S.carrossel.map((_, i) => `<span class="${i === 0 ? "ativo" : ""}"></span>`).join("")}</div>`
+  const carrosselValido = (S.carrossel || []).filter(dataUrlJpegValida);
+  const carHtml = carrosselValido.length ? `
+    <div class="carrossel" id="carrossel">${carrosselValido.map(src => `<figure><img src="${src}" alt="Foto do evento" loading="lazy"></figure>`).join("")}</div>
+    <div class="pontinhos" id="pontinhos">${carrosselValido.map((_, i) => `<span class="${i === 0 ? "ativo" : ""}"></span>`).join("")}</div>`
     : `<div class="carrossel-vazio">As fotos dos eventos aparecem aqui.</div>`;
   const idVideo = idVideoYouTube(r.linkVideo);
+  /* Vídeo igual ao app: capa com play; tocar carrega o vídeo no
+     lugar; se não carregar, o link abre no YouTube. */
   const videoHtml = idVideo ? `
     <h2 class="secao-titulo">Vídeo da semana</h2>
-    <div class="video-semana">
-      <iframe src="https://www.youtube-nocookie.com/embed/${idVideo}?rel=0"
-        title="Vídeo da semana" loading="lazy" allowfullscreen
-        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-        referrerpolicy="strict-origin-when-cross-origin"></iframe>
-    </div>` : "";
+    <div class="video-semana" id="video-semana">
+      <button type="button" class="video-capa" id="video-capa"
+        aria-label="Tocar o vídeo da semana">
+        <img src="https://i.ytimg.com/vi/${idVideo}/hqdefault.jpg" alt="" loading="lazy"
+          onerror="this.remove()">
+        <span class="video-play" aria-hidden="true"></span>
+      </button>
+    </div>
+    <p class="ajuda" style="text-align:center">
+      <a href="https://www.youtube.com/watch?v=${idVideo}" target="_blank"
+        rel="noopener noreferrer">Não carregou? Abrir no YouTube</a></p>` : "";
   const linkGrupo = normalizarLinkGrupoWhatsApp(r.linkWhatsApp);
   const grupoHtml = linkGrupo ? `
     <div style="padding:4px 16px 0">
@@ -1372,6 +1998,7 @@ function telaInicio() {
     </div>` : "";
   tela.innerHTML = `
     ${avisoTorneioVelhoHtml(true)}
+    ${htmlCartaoMinhasAguardando()}
     ${bannerHtml}
     ${msgHtml}
     ${msgAdmHtml}
@@ -1409,6 +2036,7 @@ function telaInicio() {
         placeholder="Escreva seu feedback…"></textarea>
       <button class="btn claro" id="ini-feedback-enviar">Enviar feedback</button>
     </div>`;
+  ligarCartaoMinhasAguardando();
   tela.querySelectorAll("[data-modalidade]").forEach(b => b.onclick = () => telaEscolhaGenero(b.dataset.modalidade));
   $("#ini-entrar-time").onclick = () => {
     const cod = $("#ini-codigo").value.trim().toUpperCase();
@@ -1418,6 +2046,14 @@ function telaInicio() {
   $("#ini-feedback-enviar").onclick = async ev => {
     if (await enviarFeedback($("#ini-feedback").value, ev.target))
       $("#ini-feedback").value = "";
+  };
+  const capaVideo = $("#video-capa");
+  if (capaVideo) capaVideo.onclick = () => {
+    $("#video-semana").innerHTML = `
+      <iframe src="https://www.youtube-nocookie.com/embed/${idVideo}?rel=0&autoplay=1"
+        title="Vídeo da semana" allowfullscreen
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
   };
   iniciarBannerEmpilhado($("#banner-pilha"));
   const car = $("#carrossel");
@@ -1432,7 +2068,7 @@ function telaInicio() {
   conferirTorneioVelhoCentral();
   conferirAtualizacaoApp();
   if (window.V27) V27.montarHome();   // v2.7: hub Novidades + seções
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 
 /* ---------------- inscrições ---------------- */
@@ -1470,7 +2106,7 @@ function telaEscolhaGenero(modalidade) {
     else telaCapitao(modalidade, S.generoAtual);
   });
   $("#gen-voltar").onclick = () => voltarSite() || telaInicio();
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 /* Times já criados da modalidade naquele gênero (resumo público), para a
    pessoa ver e entrar num time existente em vez de criar outro. */
@@ -1562,20 +2198,24 @@ function telaIndividual(modalidade, genero) {
       }
       const ops = [
         { tipo: "set", path: pathInsc, dados: {
-            modalidade, genero, individual: true, nomeTime: nome,
-            capitao: { nome, idade, whats: whatsappFormatado(whats) },
+            modalidade, modalidadeId: slug(modalidade), genero,
+            individual: true, nomeTime: nome,
+            capitao: { nome, idade, whats: whatsappFormatado(whats), uid: S.user.uid },
             jogadores: [], criadoPorUid: S.user.uid,
             criadoEm: agora, atualizadoEm: agora } },
-        opContador(regiaoId, modalidade, genero, 1, limite),
+        opContador(regiaoId, modalidade, genero, 1,
+          tetoModalidade(modalidade, limite)),
       ];
       try {
         await dbBatch(ops);
       } catch (e) {
         if (e && e.code === "permission-denied") throw e;   /* lotou na central */
-        enfileirarInscricao({ id: idInsc, tipo: "individual",
+        if (enfileirarInscricao({ id: idInsc, tipo: "individual",
           rotulo: modalidade + " (" + rotuloGenero(genero).toLowerCase() + ")",
-          ops, conferirPath: pathInsc });
-        telaInscricaoAguardando(modalidade + " — " + rotuloGenero(genero));
+          ops, conferirPath: pathInsc }))
+          telaInscricaoAguardando(modalidade + " — " + rotuloGenero(genero));
+        else { destravarEnvio(ev.target, "Confirmar minha inscrição");
+          falhar("Não consegui guardar sua inscrição neste aparelho. Confira a internet e tente de novo."); }
         return;
       }
       telaInscricaoConfirmada(modalidade, genero, nome, seletor.valor);
@@ -1589,7 +2229,7 @@ function telaIndividual(modalidade, genero) {
         : "Não consegui confirmar na central. Confira a internet e tente de novo.");
     }
   };
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 function telaInscricaoConfirmada(modalidade, genero, nome, regiaoNome) {
   S.modalidadeAtual = modalidade; S.generoAtual = genero;
@@ -1607,7 +2247,7 @@ function telaInscricaoConfirmada(modalidade, genero, nome, regiaoNome) {
       <button class="btn" id="conf-inicio">Voltar ao início</button>
     </div>`;
   $("#conf-inicio").onclick = telaInicio;
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 function telaCapitao(modalidade, genero) {
   genero = genero === "feminino" ? "feminino" : "masculino";
@@ -1667,16 +2307,32 @@ function telaCapitao(modalidade, genero) {
         + rotuloGenero(genero).toLowerCase() + ") nesta região. "
         + "Gerencie ou exclua aquele time para criar outro.");
     }
+    if (await dbGet(pathMarcadorJogador(regiaoId, modalidade, genero,
+        S.user.uid)).catch(() => null)) {
+      destravarEnvio(ev.target, "Criar time e me inscrever");
+      return falhar("Você já está num time de " + modalidade + " ("
+        + rotuloGenero(genero).toLowerCase() + ") nesta região, "
+        + "então não cria outro time na mesma modalidade.");
+    }
+    const marcador = dadosMarcador(S.user.uid, modalidade, genero,
+      codigo, agora);
     const ops = [
-      { tipo: "set", path: pathMarcador, dados: { uid: S.user.uid, modalidadeId: slug(modalidade), genero, codigo, criadoEm: agora } },
-      opContador(regiaoId, modalidade, genero, 1, vagas),
+      { tipo: "set", path: pathMarcador, dados: marcador },
+      /* marcador de jogador também p/ o capitão: ele não entra
+         como jogador no próprio/outro time depois */
+      { tipo: "set", path: pathMarcadorJogador(regiaoId, modalidade,
+          genero, S.user.uid), dados: Object.assign({}, marcador) },
+      opContador(regiaoId, modalidade, genero, 1,
+        tetoModalidade(modalidade, vagas)),
       { tipo: "set", path: `regioes/${regiaoId}/times/${codigo}`, dados: {
-          modalidade, genero, nomeTime, regiaoNome: seletor.valor,
-          capitao: { nome, idade, igreja: "", whats: whatsappFormatado(whats) },
+          modalidade, modalidadeId: slug(modalidade), genero,
+          individual: false, nomeTime, regiaoNome: seletor.valor,
+          capitao: { nome, idade, igreja: "", whats: whatsappFormatado(whats), uid: S.user.uid },
           jogadores: [], vagas, criadoPorUid: S.user.uid, criadoEm: agora, atualizadoEm: agora,
           ...(escudoNovo ? { escudo: escudoNovo } : {}) } },
       { tipo: "set", path: `regioes/${regiaoId}/timesPublicos/${codigo}`, dados: {
-          modalidade, genero, nomeTime, capitaoNome: nome, membros: 1, vagas, criadoPorUid: S.user.uid, atualizadoEm: agora,
+          modalidade, modalidadeId: slug(modalidade), genero,
+          individual: false, nomeTime, capitaoNome: nome, membros: 1, vagas, criadoPorUid: S.user.uid, atualizadoEm: agora,
           ...(escudoNovo ? { escudo: escudoNovo } : {}) } },
     ];
     try {
@@ -1685,10 +2341,12 @@ function telaCapitao(modalidade, genero) {
       mostrarAvisoMenor(idade, seletor.valor);
     } catch (e) {
       if (!(e && e.code === "permission-denied")) {
-        enfileirarInscricao({ id: "time_" + codigo, tipo: "capitao",
+        if (enfileirarInscricao({ id: "time_" + codigo, tipo: "capitao",
           rotulo: "time " + nomeTime + " (código " + codigo + ")",
-          ops, conferirPath: `regioes/${regiaoId}/times/${codigo}` });
-        telaInscricaoAguardando("Time " + nomeTime + " • código " + codigo);
+          ops, conferirPath: `regioes/${regiaoId}/times/${codigo}` }))
+          telaInscricaoAguardando("Time " + nomeTime + " • código " + codigo);
+        else { destravarEnvio(ev.target, "Criar time e me inscrever");
+          falhar("Não consegui guardar a criação do time neste aparelho. Confira a internet e tente de novo."); }
         return;
       }
       registrarErro("inscCapitao", "criar time: " + (e.code || "") + " " + (e.message || e));
@@ -1697,7 +2355,7 @@ function telaCapitao(modalidade, genero) {
         + "de um time desta modalidade/gênero, ou confira a internet e tente de novo.");
     }
   };
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 function linkConvite(codigo, regiaoId) {
   return `${location.origin}${location.pathname}?time=${codigo}&regiao=${encodeURIComponent(regiaoId)}`;
@@ -1745,13 +2403,26 @@ async function telaJogador(codigo) {
   }
   const vagas = pub.vagas || vagasDe(pub.modalidade);
   const lotado = (pub.membros || 1) >= vagas;
+  const souCapitao = !!(S.user && pub.criadoPorUid === S.user.uid);
+  /* Já estou neste time? (uid gravado; antigos pelo WhatsApp do perfil
+     não dá para saber — confere uid e, na confirmação, o WhatsApp) */
+  let jaEstouNoTime = false;
+  try {
+    const timeCompleto = await dbGet(`regioes/${regiaoId}/times/${codigo}`);
+    if (S.telaAtual !== "inscJogador") return;
+    jaEstouNoTime = !!(timeCompleto && S.user && (timeCompleto.jogadores || [])
+      .some(j => j && j.uid === S.user.uid));
+  } catch (e) { /* sem leitura do time completo: a confirmação confere */ }
   S.modalidadeAtual = pub.modalidade; S.generoAtual = generoDe(pub);
   tela.innerHTML = `
     ${faixa(pub.nomeTime, pub.modalidade + " — " + rotuloGenero(generoDe(pub)) + " • capitão " + (pub.capitaoNome || ""))}
     <div class="cartao">
       <div class="linha-item">${escudoTimeHtml(pub, 72)}<div class="cresce"><strong>${esc(pub.nomeTime)}</strong><div class="mini">Capitão: ${esc(pub.capitaoNome || "")}</div></div></div>
       <p class="sub"><strong>${pub.membros || 1} de ${vagas}</strong> vagas preenchidas, contando os reservas.</p>
-      ${lotado ? `<p class="erro-txt">Este time já lotou.</p>` : `
+      ${souCapitao ? `<p class="sub">Você é o capitão deste time — não precisa se inscrever como jogador.</p>
+      <button class="btn" id="jog-gerenciar">Gerenciar meu time</button>`
+      : jaEstouNoTime ? `<p class="sub">Você já está inscrito neste time.</p>`
+      : lotado ? `<p class="erro-txt">Este time já lotou.</p>` : `
       <label class="rotulo" for="jog-nome">Seu nome</label>
       <input class="campo" id="jog-nome" placeholder="Seu nome completo" value="${esc(S.perfil.nomeCompleto || "")}">
       <label class="rotulo" for="jog-idade">Sua idade</label>
@@ -1765,7 +2436,9 @@ async function telaJogador(codigo) {
       <button class="btn branco" id="jog-voltar">Voltar</button>
     </div>`;
   $("#jog-voltar").onclick = telaInicio;
-  if (lotado) return;
+  const btnGerenciarJog = $("#jog-gerenciar");
+  if (btnGerenciarJog) btnGerenciarJog.onclick = () => telaGerenciarTime(codigo);
+  if (lotado || souCapitao || jaEstouNoTime) return;
   const seletor = seletorCidade(S.perfil.regiaoNome);
   $("#jog-cidade").appendChild(seletor.el);
   $("#jog-confirmar").onclick = async ev => {
@@ -1778,13 +2451,48 @@ async function telaJogador(codigo) {
     if (!whatsappValido(whats)) return falhar("WhatsApp inválido. Confira o DDD e o número.");
     if (!seletor.valor) return falhar("Escolha a cidade/região.");
     if (!travarEnvio(ev.target, "Confirmando na central…")) return;
+    /* duplicado: mesmo uid ou mesmo WhatsApp já no time não entra de novo */
+    try {
+      const timeAtual = await dbGet(`regioes/${regiaoId}/times/${codigo}`);
+      const digitos = whatsappDigitos(whats);
+      if (timeAtual && (timeAtual.criadoPorUid === S.user.uid
+          || (timeAtual.capitao && timeAtual.capitao.uid === S.user.uid)
+          || (timeAtual.jogadores || []).some(j => j
+              && (j.uid === S.user.uid
+                  || whatsappDigitos(j.whats) === digitos)))) {
+        destravarEnvio(ev.target, "Confirmar minha inscrição");
+        return falhar("Você já está inscrito neste time.");
+      }
+    } catch (e) { /* sem leitura: a central/fila conferem pelo uid */ }
+    /* marcador único: quem já é capitão ou já está num time da
+       modalidade/gênero não entra em outro (a central barra no
+       lote; aqui é só o aviso claro antes) */
+    if (await dbGet(pathMarcadorCapitao(regiaoId, pub.modalidade,
+        generoDe(pub), S.user.uid)).catch(() => null)) {
+      destravarEnvio(ev.target, "Confirmar minha inscrição");
+      return falhar("Você já é capitão de um time de " + pub.modalidade
+        + " (" + rotuloGenero(generoDe(pub)).toLowerCase()
+        + ") nesta região, então não entra como jogador na mesma modalidade.");
+    }
+    if (await dbGet(pathMarcadorJogador(regiaoId, pub.modalidade,
+        generoDe(pub), S.user.uid)).catch(() => null)) {
+      destravarEnvio(ev.target, "Confirmar minha inscrição");
+      return falhar("Você já está num time de " + pub.modalidade
+        + " (" + rotuloGenero(generoDe(pub)).toLowerCase()
+        + ") nesta região.");
+    }
     const agora = Date.now();
     const ops = [
       { tipo: "arrayUnion", path: `regioes/${regiaoId}/times/${codigo}`, campo: "jogadores",
-        valor: { nome, idade, igreja: "", whats: whatsappFormatado(whats), regiao: seletor.valor || S.perfil.regiaoNome, criadoEm: agora },
+        valor: { nome, idade, igreja: "", whats: whatsappFormatado(whats), regiao: seletor.valor || S.perfil.regiaoNome, criadoEm: agora, uid: S.user.uid },
         dados: { atualizadoEm: agora } },
       { tipo: "increment", path: `regioes/${regiaoId}/timesPublicos/${codigo}`, campo: "membros", valor: 1, dados: { atualizadoEm: agora } },
-      opContador(regiaoId, pub.modalidade, generoDe(pub), 1, vagas),
+      { tipo: "set", path: pathMarcadorJogador(regiaoId, pub.modalidade,
+          generoDe(pub), S.user.uid),
+        dados: dadosMarcador(S.user.uid, pub.modalidade,
+          generoDe(pub), codigo, agora) },
+      opContador(regiaoId, pub.modalidade, generoDe(pub), 1,
+        tetoModalidade(pub.modalidade, vagasDe(pub.modalidade))),
     ];
     try {
       await dbBatch(ops);
@@ -1793,10 +2501,13 @@ async function telaJogador(codigo) {
       mostrarAvisoMenor(idade, S.perfil.regiaoNome);
     } catch (e) {
       if (!(e && e.code === "permission-denied")) {
-        enfileirarInscricao({ id: "jog_" + codigo + "_" + whatsappDigitos(whats),
+        if (enfileirarInscricao({ id: "jog_" + codigo + "_" + S.user.uid,
           tipo: "jogador", rotulo: "time " + pub.nomeTime, ops,
-          conferirPath: "" });
-        telaInscricaoAguardando("Time " + pub.nomeTime);
+          conferirPath: `regioes/${regiaoId}/times/${codigo}`,
+          conferirJogadorUid: S.user.uid }))
+          telaInscricaoAguardando("Time " + pub.nomeTime);
+        else { destravarEnvio(ev.target, "Confirmar minha inscrição");
+          falhar("Não consegui guardar sua inscrição neste aparelho. Confira a internet e tente de novo."); }
         return;
       }
       registrarErro("inscJogador", "entrar no time: " + (e.code || "") + " " + (e.message || e));
@@ -1804,13 +2515,64 @@ async function telaJogador(codigo) {
       falhar("Não consegui confirmar na central. O time pode ter lotado; confira e tente de novo.");
     }
   };
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 
 /* ---------------- excluir time / remover jogador (v2.10) ---------------- */
 /* Quem pode: líder/ADM/dono (administração) ou o capitão que criou o
    time. Sempre confirma antes; apaga inscrição completa + resumo
    público em lote atômico. Inscrição individual apaga só o documento. */
+/* Trava própria: só o capitão que criou (criadoPorUid) ou a
+   liderança (dono/líder/ADM conferido na central) exclui/remove. */
+async function podeMexerTime(time) {
+  if (S.user && time && time.criadoPorUid === S.user.uid) return true;
+  const papel = await papelAtual();
+  if (papel) S.papel = papel;
+  return !!papel;
+}
+/* Marcadores de um time: capitaes/ + jogadores/ do capitão e
+   jogadores/ de cada jogador COM uid (legado sem uid não tem
+   marcador p/ apagar — tolerado, sem travar a remoção/exclusão). */
+function pathsMarcadoresDoTime(regiaoId, atual, codigo) {
+  if (!atual || ehInscricaoIndividual(atual)) return [];
+  const paths = new Set();
+  if (atual.criadoPorUid) {
+    paths.add(pathMarcadorCapitao(regiaoId, atual.modalidade,
+      generoDe(atual), atual.criadoPorUid));
+    paths.add(pathMarcadorJogador(regiaoId, atual.modalidade,
+      generoDe(atual), atual.criadoPorUid));
+  }
+  for (const j of atual.jogadores || []) {
+    if (j && j.uid) paths.add(pathMarcadorJogador(regiaoId,
+      atual.modalidade, generoDe(atual), j.uid));
+  }
+  return [...paths];
+}
+/* Só apaga marcador que existe, é deste time (codigo confere) e
+   quem apaga pode: administração, a própria pessoa ou o capitão
+   provado pelo marcador capitaes/ dele. Marcador inexistente
+   (time/jogador antigo) ou de outro time fica — apagar às cegas
+   derrubaria o lote inteiro na regra. */
+function marcadorApagavel(dados, codigo, souCapitaoProvado) {
+  return !!dados
+    && (dados.codigo === codigo || !!S.papel)
+    && (!!S.papel || souCapitaoProvado
+        || !!(S.user && dados.uid === S.user.uid));
+}
+async function opsApagarMarcadores(regiaoId, atual, codigo, paths) {
+  const capProprio = S.user
+    ? await dbGet(pathMarcadorCapitao(regiaoId, atual.modalidade,
+        generoDe(atual), S.user.uid)).catch(() => null) : null;
+  const souCapitaoProvado = !!(capProprio
+    && capProprio.codigo === codigo);
+  const ops = [];
+  for (const path of paths) {
+    const dados = await dbGet(path).catch(() => null);
+    if (marcadorApagavel(dados, codigo, souCapitaoProvado))
+      ops.push({ tipo: "delete", path });
+  }
+  return ops;
+}
 function excluirTimeSite(time, depois) {
   const individual = ehInscricaoIndividual(time);
   const nome = individual ? (time.capitao && time.capitao.nome) : time.nomeTime;
@@ -1823,26 +2585,90 @@ function excluirTimeSite(time, depois) {
         + "desistiu. Não tem como desfazer.",
     async () => {
       try {
-        const ops = [{ tipo: "delete",
-          path: `regioes/${S.perfil.regiaoId}/times/${time._id}` }];
-        const pessoas = individual ? 1 : 1 + (time.jogadores || []).length;
-        if (!individual) {
-          ops.push({ tipo: "delete",
-            path: `regioes/${S.perfil.regiaoId}/timesPublicos/${time._id}` });
-          if (time.criadoPorUid) ops.push({ tipo: "delete",
-            path: pathMarcadorCapitao(S.perfil.regiaoId, time.modalidade,
-              generoDe(time), time.criadoPorUid) });
+        if (!(await podeMexerTime(time))) {
+          toast("Só o capitão deste time ou a liderança pode excluir.");
+          return;
         }
-        /* libera as vagas no contador, se ele já existir */
-        const total = await contadorAtual(S.perfil.regiaoId,
-          time.modalidade, generoDe(time));
-        if (total !== null && total > 0)
-          ops.push(opContador(S.perfil.regiaoId, time.modalidade,
-            generoDe(time), -Math.min(pessoas, total), vagasDe(time.modalidade)));
-        await dbBatch(ops);
+        const regiaoId = S.perfil.regiaoId;
+        const pathTime = `regioes/${regiaoId}/times/${time._id}`;
+        const pathPublico = `regioes/${regiaoId}/timesPublicos/${time._id}`;
+        const pathContador = `regioes/${regiaoId}/contadores/${chaveContador(time.modalidade, generoDe(time))}`;
+        if (!DEMO && db && db.runTransaction) {
+          /* Transação: relê o time e o contador na hora — jogador que
+             entrou/saiu concorrente não é apagado nem contado errado,
+             e o contador nunca fica negativo nem divergente. */
+          await db.runTransaction(async tr => {
+            const snapTime = await tr.get(db.doc(pathTime));
+            if (!snapTime.exists) throw Object.assign(
+              new Error("já excluído"), { code: "fju-ja-excluido" });
+            const atual = snapTime.data();
+            if (!(S.user && atual.criadoPorUid === S.user.uid)
+                && !S.papel) throw Object.assign(
+              new Error("sem acesso"), { code: "permission-denied" });
+            const pessoas = ehInscricaoIndividual(atual) ? 1
+              : 1 + (atual.jogadores || []).length;
+            const snapCont = await tr.get(db.doc(pathContador));
+            /* marcadores do capitão e dos jogadores saem junto
+               (libera todo mundo p/ outro time); lê antes de
+               apagar p/ tolerar legado sem marcador/sem uid */
+            const pathsMarc = pathsMarcadoresDoTime(regiaoId,
+              atual, time._id);
+            const snapsMarc = [];
+            for (const path of pathsMarc)
+              snapsMarc.push([path, await tr.get(db.doc(path))]);
+            const snapCapProprio = S.user
+              ? await tr.get(db.doc(pathMarcadorCapitao(regiaoId,
+                  atual.modalidade, generoDe(atual), S.user.uid)))
+              : null;
+            const souCapitaoProvado = !!(snapCapProprio
+              && snapCapProprio.exists
+              && snapCapProprio.data().codigo === time._id);
+            tr.delete(db.doc(pathTime));
+            if (!ehInscricaoIndividual(atual)) {
+              tr.delete(db.doc(pathPublico));
+              for (const [path, snap] of snapsMarc) {
+                if (snap.exists && marcadorApagavel(snap.data(),
+                    time._id, souCapitaoProvado))
+                  tr.delete(db.doc(path));
+              }
+            }
+            if (snapCont.exists) {
+              const total = Number(snapCont.data().total) || 0;
+              tr.set(db.doc(pathContador), {
+                total: Math.max(0, total - pessoas),
+                vagas: tetoModalidade(atual.modalidade,
+                  vagasDe(atual.modalidade)),
+                atualizadoEm: Date.now(),
+              }, { merge: true });
+            }
+          });
+        } else {
+          const atual = await dbGet(pathTime);
+          if (!atual) { toast("Este time já foi excluído."); if (depois) depois(); return; }
+          const pessoas = ehInscricaoIndividual(atual) ? 1
+            : 1 + (atual.jogadores || []).length;
+          const ops = [{ tipo: "delete", path: pathTime }];
+          if (!ehInscricaoIndividual(atual)) {
+            ops.push({ tipo: "delete", path: pathPublico });
+            ops.push(...await opsApagarMarcadores(regiaoId, atual,
+              time._id, pathsMarcadoresDoTime(regiaoId, atual,
+                time._id)));
+          }
+          const total = await contadorAtual(regiaoId, atual.modalidade, generoDe(atual));
+          if (total !== null && total > 0)
+            ops.push(opContador(regiaoId, atual.modalidade, generoDe(atual),
+              -Math.min(pessoas, total),
+              tetoModalidade(atual.modalidade,
+                vagasDe(atual.modalidade))));
+          await dbBatch(ops);
+        }
+        avisarVagaEspera(regiaoId, time.modalidade, generoDe(time));
         toast(individual ? "Inscrição removida." : "Time " + nome + " excluído.");
         if (depois) depois();
       } catch (e) {
+        if (e && e.code === "fju-ja-excluido") {
+          toast("Este time já foi excluído."); if (depois) depois(); return;
+        }
         registrarErro("excluirTime", "excluir time: " + (e.code || "") + " " + (e.message || e));
         toast("Não consegui excluir na central. Confira a internet e tente de novo.");
       }
@@ -1856,23 +2682,100 @@ function removerJogadorSite(time, indice, depois) {
       + " e a vaga abre para outra pessoa entrar. Não tem como desfazer.",
     async () => {
       try {
-        const agora = Date.now();
-        const ops = [
-          { tipo: "update", path: `regioes/${S.perfil.regiaoId}/times/${time._id}`,
-            dados: { jogadores: time.jogadores.filter((_, i) => i !== indice),
-                     atualizadoEm: agora } },
-          { tipo: "increment", path: `regioes/${S.perfil.regiaoId}/timesPublicos/${time._id}`,
-            campo: "membros", valor: -1, dados: { atualizadoEm: agora } },
-        ];
-        const total = await contadorAtual(S.perfil.regiaoId,
-          time.modalidade, generoDe(time));
-        if (total !== null && total > 0)
-          ops.push(opContador(S.perfil.regiaoId, time.modalidade,
-            generoDe(time), -1, vagasDe(time.modalidade)));
-        await dbBatch(ops);
+        if (!(await podeMexerTime(time))) {
+          toast("Só o capitão deste time ou a liderança pode remover jogadores.");
+          return;
+        }
+        const regiaoId = S.perfil.regiaoId, agora = Date.now();
+        const pathTime = `regioes/${regiaoId}/times/${time._id}`;
+        const pathPublico = `regioes/${regiaoId}/timesPublicos/${time._id}`;
+        const pathContador = `regioes/${regiaoId}/contadores/${chaveContador(time.modalidade, generoDe(time))}`;
+        /* Identidade do jogador (não o índice da lista velha): quem
+           entrou concorrente não some junto. */
+        const ehEle = j => j && ((jogador.uid && j.uid === jogador.uid)
+          || (!jogador.uid && j.nome === jogador.nome
+              && whatsappDigitos(j.whats) === whatsappDigitos(jogador.whats)
+              && Number(j.criadoEm || 0) === Number(jogador.criadoEm || 0)));
+        if (!DEMO && db && db.runTransaction) {
+          await db.runTransaction(async tr => {
+            const snapTime = await tr.get(db.doc(pathTime));
+            if (!snapTime.exists) throw Object.assign(
+              new Error("time sumiu"), { code: "fju-ja-removido" });
+            const atual = snapTime.data();
+            const jogadores = atual.jogadores || [];
+            const pos = jogadores.findIndex(ehEle);
+            if (pos < 0) throw Object.assign(
+              new Error("já removido"), { code: "fju-ja-removido" });
+            const snapPub = await tr.get(db.doc(pathPublico));
+            const snapCont = await tr.get(db.doc(pathContador));
+            /* marcador do removido sai junto (uid lido do
+               jogador fresco; legado sem uid/sem marcador é
+               tolerado e não trava a remoção) */
+            const uidRemovido = jogadores[pos] && jogadores[pos].uid;
+            const pathMarc = uidRemovido
+              ? pathMarcadorJogador(regiaoId, atual.modalidade,
+                  generoDe(atual), uidRemovido) : "";
+            const snapMarc = pathMarc
+              ? await tr.get(db.doc(pathMarc)) : null;
+            const snapCapProprio = S.user
+              ? await tr.get(db.doc(pathMarcadorCapitao(regiaoId,
+                  atual.modalidade, generoDe(atual), S.user.uid)))
+              : null;
+            const souCapitaoProvado = !!(snapCapProprio
+              && snapCapProprio.exists
+              && snapCapProprio.data().codigo === time._id);
+            tr.update(db.doc(pathTime), {
+              jogadores: jogadores.filter((_, i) => i !== pos),
+              atualizadoEm: agora });
+            if (snapMarc && snapMarc.exists
+                && marcadorApagavel(snapMarc.data(), time._id,
+                    souCapitaoProvado))
+              tr.delete(db.doc(pathMarc));
+            if (snapPub.exists) tr.set(db.doc(pathPublico), {
+              membros: Math.max(1,
+                (Number(snapPub.data().membros) || jogadores.length + 1) - 1),
+              atualizadoEm: agora }, { merge: true });
+            if (snapCont.exists) tr.set(db.doc(pathContador), {
+              total: Math.max(0, (Number(snapCont.data().total) || 0) - 1),
+              vagas: tetoModalidade(atual.modalidade,
+                vagasDe(atual.modalidade)), atualizadoEm: agora },
+              { merge: true });
+          });
+        } else {
+          const atual = await dbGet(pathTime);
+          const jogadores = (atual && atual.jogadores) || [];
+          const pos = jogadores.findIndex(ehEle);
+          if (!atual || pos < 0) {
+            toast(jogador.nome + " já não está neste time.");
+            if (depois) depois(); return;
+          }
+          const ops = [
+            { tipo: "update", path: pathTime,
+              dados: { jogadores: jogadores.filter((_, i) => i !== pos),
+                       atualizadoEm: agora } },
+            { tipo: "increment", path: pathPublico,
+              campo: "membros", valor: -1, dados: { atualizadoEm: agora } },
+          ];
+          const uidRemovido = jogadores[pos] && jogadores[pos].uid;
+          if (uidRemovido)
+            ops.push(...await opsApagarMarcadores(regiaoId, atual,
+              time._id, [pathMarcadorJogador(regiaoId,
+                atual.modalidade, generoDe(atual), uidRemovido)]));
+          const total = await contadorAtual(regiaoId, atual.modalidade, generoDe(atual));
+          if (total !== null && total > 0)
+            ops.push(opContador(regiaoId, atual.modalidade, generoDe(atual),
+              -1, tetoModalidade(atual.modalidade,
+                vagasDe(atual.modalidade))));
+          await dbBatch(ops);
+        }
+        avisarVagaEspera(regiaoId, time.modalidade, generoDe(time));
         toast(jogador.nome + " removido do time.");
         if (depois) depois();
       } catch (e) {
+        if (e && e.code === "fju-ja-removido") {
+          toast(jogador.nome + " já não está neste time.");
+          if (depois) depois(); return;
+        }
         registrarErro("removerJogador", "remover jogador: " + (e.code || "") + " " + (e.message || e));
         toast("Não consegui remover na central. Confira a internet e tente de novo.");
       }
@@ -1893,6 +2796,14 @@ async function telaGerenciarTime(codigo) {
     return;
   }
   time._id = codigo;
+  if (!(await podeMexerTime(time))) {
+    tela.innerHTML = `${faixa("Sem acesso", "Este time é de outro capitão")}
+      <div class="cartao"><p class="sub">Só o capitão que criou o time
+        (ou a liderança) pode gerenciar este time.</p>
+      <button class="btn" onclick="telaInicio()">Voltar ao início</button></div>`;
+    return;
+  }
+  if (S.telaAtual !== "gerenciarTime") return;
   const jogadores = time.jogadores || [];
   tela.innerHTML = `
     ${faixa("Gerenciar meu time", time.nomeTime + " • " + time.modalidade
@@ -1930,16 +2841,80 @@ async function telaGerenciarTime(codigo) {
   };
   $("#ger-excluir").onclick = () => excluirTimeSite(time, telaInicio);
   $("#ger-voltar").onclick = () => voltarSite() || telaInicio();
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 
 /* ---------------- administração: acesso ---------------- */
+/* Melhoria 9: sessão de ADM vale 12 horas da entrada com a senha
+   (não renova ao abrir/reconferir); vencida, pede a senha de novo.
+   Quem entrou como ADM/líder fica registrado em
+   regioes/{id}/entradasLideranca (nome/papel/quando, sem senha)
+   para o líder ver na área dele. */
+const SESSAO_ADM_MS = 12 * 3600e3;
+function expiraEmSessaoAdm(sessao) {
+  if (!sessao) return 0;
+  if (sessao.expiraEm) return sessao.expiraEm;
+  return sessao.criadoEm ? sessao.criadoEm + SESSAO_ADM_MS : 0;
+}
+async function registrarEntradaLideranca(papel, nome) {
+  if (!S.user || !S.perfil || DEMO) return;
+  const chave = "entradaLideranca_" + S.perfil.regiaoId + "_"
+    + papel + "_" + S.user.uid;
+  try {
+    if (sessionStorage.getItem(chave)) return;
+    sessionStorage.setItem(chave, "1");
+  } catch (e) { /* sem sessionStorage: registra mesmo assim */ }
+  const agora = Date.now();
+  try {
+    await dbSet(`regioes/${S.perfil.regiaoId}/entradasLideranca/${S.user.uid}_${agora}`, {
+      nome: (nome || "").trim() || "Liderança", papel,
+      uid: S.user.uid, ts: agora, expireAt: expiraEm(90),
+    });
+  } catch (e) { /* registro é apoio ao líder; não trava a entrada */ }
+}
 async function papelAtual() {
-  if (S.ehDono) { S.nomeAdm = ""; return "dono"; }
-  if (S.regiao && S.regiao.liderUid === S.user.uid) { S.nomeAdm = ""; return "lider"; }
+  if (!S.user || !S.perfil) return null;
+  if (S.ehDono) {
+    S.nomeAdm = "";
+    registrarEntradaLideranca("dono", S.perfil.nomeCompleto);
+    return "dono";
+  }
+  if (S.regiao && S.regiao.liderUid === S.user.uid) {
+    S.nomeAdm = "";
+    registrarEntradaLideranca("lider", S.perfil.nomeCompleto);
+    return "lider";
+  }
   try {
     const sessao = await dbGet(`regioes/${S.perfil.regiaoId}/sessoesAdm/${S.user.uid}`);
-    if (sessao) {
+    if (sessao && sessao.nomeChave) {
+      /* validade de 12h: vencida, apaga a sessão e pede a senha */
+      S.admExpiraEm = expiraEmSessaoAdm(sessao);
+      if (!S.admExpiraEm || Date.now() >= S.admExpiraEm) {
+        try { await dbDelete(`regioes/${S.perfil.regiaoId}/sessoesAdm/${S.user.uid}`); }
+        catch (e) {}
+        S.nomeAdm = ""; S.admExpiraEm = 0; LS.del("nomeAdm");
+        if (S.papel === "adm") S.papel = null;
+        S.sessaoAdmExpirada = true;
+        atualizarSeloPendencias(0);
+        return null;
+      }
+      /* ADM apagado/desativado perde o acesso na hora, mesmo com a
+         sessão antiga ainda guardada: confere o cadastro ativo. */
+      let cadastro = null, cadastroLido = false;
+      try {
+        cadastro = await dbGet(
+          `regioes/${S.perfil.regiaoId}/adms/${sessao.nomeChave}`);
+        cadastroLido = true;
+      } catch (e) { /* sem leitura do cadastro: vale a sessão viva
+                        (apagar ADM/trocar líder apaga as sessões) */ }
+      if (cadastroLido && (!cadastro || cadastro.ativo === false)) {
+        try { await dbDelete(`regioes/${S.perfil.regiaoId}/sessoesAdm/${S.user.uid}`); }
+        catch (e) {}
+        S.nomeAdm = ""; LS.del("nomeAdm");
+        if (S.papel === "adm") S.papel = null;
+        atualizarSeloPendencias(0);
+        return null;
+      }
       // nome p/ assinar a mensagem do ADM: o guardado neste aparelho
       // (confere pela chave) ou, na falta, a chave da sessão enfeitada
       const guardado = LS.get("nomeAdm", "");
@@ -1958,7 +2933,10 @@ async function abrirAdministracao() {
   const nomeL = lerNomeAdmLembrado();   /* só o nome; senha nunca fica guardada */
   abrirModal(`
     <h2>Administração</h2>
-    <p class="sub">ADM: coloque o nome e a senha que o líder passou para você.</p>
+    ${S.sessaoAdmExpirada
+      ? `<p class="sub"><strong>Sua sessão de ADM expirou</strong> (ela vale 12 horas). Coloque a senha de novo para continuar.</p>`
+      : ""}
+    <p class="sub">ADM: coloque o nome e a senha que o líder passou para você. A sessão vale 12 horas.</p>
     <label class="rotulo" for="adm-nome">Nome do ADM</label>
     <input class="campo" id="adm-nome" value="${esc(nomeL)}" autocomplete="username">
     <label class="rotulo" for="adm-senha">Senha</label>
@@ -1975,9 +2953,15 @@ async function abrirAdministracao() {
     ev.target.disabled = true; ev.target.textContent = "Conferindo na central…";
     try {
       const regiaoId = S.perfil.regiaoId;
+      const agora = Date.now();
       await dbSet(`regioes/${regiaoId}/sessoesAdm/${S.user.uid}`, {
-        nomeChave: slug(nome), senhaHash: await senhaHashAdm(regiaoId, nome, senha), criadoEm: Date.now(),
+        nomeChave: slug(nome), nome,
+        senhaHash: await senhaHashAdm(regiaoId, nome, senha),
+        criadoEm: agora, expiraEm: agora + SESSAO_ADM_MS,
       });
+      S.admExpiraEm = agora + SESSAO_ADM_MS;
+      S.sessaoAdmExpirada = false;
+      registrarEntradaLideranca("adm", nome);
       if ($("#adm-lembrar").checked) guardarNomeAdmLembrado(nome);
       else guardarNomeAdmLembrado("");
       S.papel = "adm"; S.nomeAdm = nome; LS.set("nomeAdm", nome);
@@ -2008,14 +2992,24 @@ function telaSouLider() {
     ev.target.disabled = true; ev.target.textContent = "Conferindo na central…";
     const regiaoId = S.perfil.regiaoId, agora = Date.now();
     try {
+      /* O hash do convite NÃO vai no documento público da região:
+         vai numa sessão privada própria (como a do ADM), a região
+         só recebe quem é o líder, e foto/mensagem do líder antigo
+         são limpas na troca. */
+      await dbSet(`regioes/${regiaoId}/sessoesLider/${S.user.uid}`, {
+        conviteHash: await hashConvite(codigo), criadoEm: agora,
+      });
       await dbUpdate(`regioes/${regiaoId}`, {
         liderUid: S.user.uid, liderNome: S.perfil.nomeCompleto,
-        conviteHash: await hashConvite(codigo), atualizadoEm: agora, versao: agora,
+        liderFoto: "", mensagem: "", mensagemTs: 0,
+        atualizadoEm: agora, versao: agora,
       });
       try { await dbDelete(`regioes/${regiaoId}/privado/convite`); } catch (e) {}
-      try { await dbUpdate(`regioes/${regiaoId}`, { conviteHash: "" }); } catch (e) {}
+      try { await dbDelete(`regioes/${regiaoId}/sessoesLider/${S.user.uid}`); } catch (e) {}
       S.regiao.liderUid = S.user.uid; S.regiao.liderNome = S.perfil.nomeCompleto;
+      S.regiao.liderFoto = ""; S.regiao.mensagem = ""; S.regiao.mensagemTs = 0;
       S.papel = "lider"; fecharModal();
+      registrarEntradaLideranca("lider", S.perfil.nomeCompleto);
       toast("Você agora é o líder de " + S.perfil.regiaoNome + "!");
       telaAdmin();
     } catch (e) {
@@ -2041,6 +3035,7 @@ function telaCodigoDono() {
       const erro = $("#dono-erro"); erro.hidden = false; erro.textContent = "Código de dono não confere.";
       return;
     }
+    S.donoCodigoOk = true;
     fecharModal(); telaDono();
   };
 }
@@ -2051,8 +3046,8 @@ function telaCodigoDono() {
    para aparecer na lista de times da modalidade para todo mundo. */
 function escudoTimeHtml(t, tam) {
   tam = tam || 56;
-  if (t && t.escudo) return `<img class="escudo-time" style="width:${tam}px;height:${tam}px" src="data:image/jpeg;base64,${t.escudo}" alt="Escudo do time ${esc(t.nomeTime || "")}">`;
-  const inicial = esc(((t && t.nomeTime) || "?").trim()[0].toUpperCase());
+  if (t && srcJpeg(t.escudo)) return `<img class="escudo-time" style="width:${tam}px;height:${tam}px" src="${srcJpeg(t.escudo)}" alt="Escudo do time ${esc(t.nomeTime || "")}">`;
+  const inicial = esc(inicialSegura(t && t.nomeTime));
   return `<span class="escudo-time sem" style="width:${tam}px;height:${tam}px;font-size:${Math.round(tam * 0.42)}px">${inicial}</span>`;
 }
 function comprimirEscudo(arquivo) {
@@ -2091,6 +3086,10 @@ function escolherEscudo(aoEscolher) {
   input.click();
 }
 async function salvarEscudoTime(codigo, base64) {
+  const timeEscudo = await dbGet(`regioes/${S.perfil.regiaoId}/times/${codigo}`)
+    .catch(() => null);
+  if (timeEscudo && !(await podeMexerTime(timeEscudo)))
+    throw new Error("sem acesso a este time");
   const agora = Date.now();
   await dbBatch([
     { tipo: "update", path: `regioes/${S.perfil.regiaoId}/times/${codigo}`,
@@ -2204,7 +3203,10 @@ const PENDENCIAS_JANELA_MS = 7 * 86400e3;
 function atualizarSeloPendencias(total) {
   const selo = $("#adm-pendencias-selo"), btn = $("#btn-adm");
   if (!selo) return;
-  const n = Number(total) || 0;
+  /* Selo de pendências é só da liderança: público nunca vê número. */
+  const lideranca = !!(S.ehDono || S.papel
+    || (S.user && S.regiao && S.regiao.liderUid === S.user.uid));
+  const n = lideranca ? (Number(total) || 0) : 0;
   selo.hidden = n <= 0;
   selo.textContent = n > 99 ? "99+" : String(n);
   if (btn) {
@@ -2215,6 +3217,8 @@ function atualizarSeloPendencias(total) {
   }
 }
 async function coletarPendenciasAdm() {
+  if (!ehOrganizadorConhecido()) { atualizarSeloPendencias(0);
+    return { grupos: [], falhas: [], total: 0 }; }
   const regiaoId = S.perfil && S.perfil.regiaoId;
   const grupos = [], falhas = [];
   if (!regiaoId) return { grupos, falhas, total: 0 };
@@ -2363,13 +3367,34 @@ function ligarPendenciasAdm() {
 }
 
 /* ---------------- administração ---------------- */
-function telaAdmin() {
+async function telaAdmin() {
+  /* Trava própria: papel conferido na central a cada entrada
+     (ADM apagado cai aqui), sem forçar papel de ADM/dono. */
+  const papelConferido = await papelAtual();
+  if (!papelConferido) {
+    S.papel = null; atualizarSeloPendencias(0);
+    toast("Área da liderança: entre com seu acesso de líder/ADM.");
+    abrirAdministracao();
+    return;
+  }
+  S.papel = papelConferido;
   S.telaAtual = "admin"; mostrarTopo(true);
-  const r = S.regiao, papel = S.papel || "adm";
+  const r = S.regiao, papel = papelConferido;
   const selo = papel === "lider" ? "LÍDER" : papel === "dono" ? "DONO" : "ADM";
   tela.innerHTML = `
     ${faixa("Administração", S.perfil.regiaoNome, selo)}
     ${avisoTorneioVelhoHtml(true)}
+    ${papel === "adm" && S.admExpiraEm ? `<div class="cartao">
+      <p class="sub">${icone("hourglass_top")} Sua sessão de ADM vale até
+        <strong>${esc(new Date(S.admExpiraEm).toLocaleString("pt-BR"))}</strong>
+        (12 horas da entrada); depois disso, a senha é pedida de novo.</p>
+    </div>` : ""}
+    ${papel === "lider" || papel === "dono" ? `<div class="cartao" id="adm-entradas">
+      <h2>${icone("history")} Quem entrou (ADM/líder)</h2>
+      <p class="sub">Entradas recentes na administração desta região.
+        Só o líder/dono vê esta lista. A sessão de ADM vale 12 horas.</p>
+      <div id="adm-entradas-lista"><p class="sub">Carregando…</p></div>
+    </div>` : ""}
     <div class="cartao" id="adm-pendencias"></div>
     <div class="cartao">
       <h2>${icone("admin_panel_settings")} Organizar as Novidades</h2>
@@ -2395,9 +3420,11 @@ function telaAdmin() {
       <p class="sub">Até ${MAX_BANNERS} banners em pilha de cartas no topo da tela inicial,
         trocando a cada 4 segundos • ${(S.banners || []).length} de ${MAX_BANNERS}</p>
       <div id="adm-banners-lista">
-        ${(S.banners || []).map((src, i) => `
+        ${(S.banners || []).filter(dataUrlJpegValida).map((src, i, lista) => `
           <div class="linha-item"><img class="thumb thumb-banner" src="${src}" alt="">
             <span class="cresce">Banner ${i + 1}</span>
+            ${i > 0 ? `<button class="btn pequeno claro" data-mover-banner="${i}|-1">Subir</button>` : ""}
+            ${i < lista.length - 1 ? `<button class="btn pequeno claro" data-mover-banner="${i}|1">Descer</button>` : ""}
             <button class="btn pequeno perigo" data-remover-banner="${i}">Remover</button></div>`).join("")
           || `<p class="sub">Ainda não há banner.</p>`}
       </div>
@@ -2462,9 +3489,11 @@ function telaAdmin() {
       <h2>Carrossel</h2>
       <p class="sub">Fotos de lado • ${S.carrossel.length} de ${MAX_CARROSSEL}</p>
       <div id="adm-car-lista">
-        ${S.carrossel.map((src, i) => `
+        ${S.carrossel.filter(dataUrlJpegValida).map((src, i, lista) => `
           <div class="linha-item"><img class="thumb" src="${src}" alt="">
             <span class="cresce">Imagem ${i + 1}</span>
+            ${i > 0 ? `<button class="btn pequeno claro" data-mover-car="${i}|-1">Subir</button>` : ""}
+            ${i < lista.length - 1 ? `<button class="btn pequeno claro" data-mover-car="${i}|1">Descer</button>` : ""}
             <button class="btn pequeno perigo" data-remover-car="${i}">Remover</button></div>`).join("")}
       </div>
       <div id="adm-car-previa"></div>
@@ -2480,10 +3509,11 @@ function telaAdmin() {
     </div>
     <div class="cartao">
       <h2>Inscrições recebidas</h2>
-      <p class="sub">Inscritos separados por modalidade e gênero (masculino/feminino), com nome, idade e contato.</p>
+      <p class="sub">Inscritos separados por modalidade e gênero (masculino/feminino), com nome, idade e contato. O PDF sem contatos leva só nome, modalidade, gênero, time e capitão.</p>
       <div class="linha-botoes">
         <button class="btn pequeno" id="adm-inscricoes">Ver inscrições</button>
         <button class="btn pequeno claro" id="adm-pdf">Baixar PDF das inscrições</button>
+        <button class="btn pequeno claro" id="adm-pdf-sem-contatos">PDF sem contatos</button>
       </div>
     </div>
     <div class="cartao">
@@ -2502,6 +3532,10 @@ function telaAdmin() {
       </button>
       <div id="adm-vagas-lista" hidden>
         <p class="sub" style="margin-top:10px">Quantidade contando os reservas. Toque numa modalidade para ajustar.</p>
+        <div id="adm-vagas-conferencia"></div>
+        <div class="linha-botoes">
+          <button class="btn pequeno claro" id="adm-vagas-conferir">Conferir vagas ocupadas na central</button>
+        </div>
         ${window.MODALIDADES.map(m => `
           <button class="btn claro" data-vagas="${esc(m.nome)}" style="text-align:left">
             ${esc(m.nome)}: ${ehModalidadeIndividual(m.nome)
@@ -2519,6 +3553,29 @@ function telaAdmin() {
   ligarAvisoTorneioVelho();
   conferirTorneioVelhoCentral();
   ligarPendenciasAdm();
+  if (papel === "lider" || papel === "dono") {
+    dbList(`regioes/${S.perfil.regiaoId}/entradasLideranca`)
+      .then(entradas => {
+        const caixa = $("#adm-entradas-lista");
+        if (!caixa || S.telaAtual !== "admin") return;
+        const recentes = (entradas || [])
+          .filter(e => e && e.ts)
+          .sort((a, b) => b.ts - a.ts).slice(0, 30);
+        caixa.innerHTML = recentes.length ? recentes.map(e => `
+          <div class="linha-item"><div class="cresce">
+            <strong>${esc(e.nome || "Liderança")}</strong>
+            <span class="mini"> • ${e.papel === "adm" ? "ADM"
+              : e.papel === "lider" ? "Líder" : "Dono"}</span>
+            <div class="mini">${esc(new Date(e.ts).toLocaleString("pt-BR"))}</div>
+          </div></div>`).join("")
+          : `<p class="sub">Nenhuma entrada registrada ainda. As próximas entradas de ADM/líder aparecem aqui.</p>`;
+      })
+      .catch(() => {
+        const caixa = $("#adm-entradas-lista");
+        if (caixa) caixa.innerHTML =
+          `<p class="sub">Não consegui carregar as entradas agora. Confira a internet e volte a esta tela.</p>`;
+      });
+  }
   $("#adm-voltar").onclick = telaInicio;
   const ligarSe = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
   ligarSe("#adm-novidades", () => {
@@ -2543,6 +3600,7 @@ function telaAdmin() {
     $("#adm-vagas-toggle").setAttribute("aria-expanded", String(abrir));
     $("#adm-vagas-acao").innerHTML = abrir ? 'Fechar ' + icone("expand_less") : 'Mostrar ' + icone("expand_more");
   };
+  ligarSe("#adm-vagas-conferir", ev => conferirVagasAdm(ev.target));
   const salvarLinkGrupo = async (link, botao) => {
     if (botao) botao.disabled = true;
     try {
@@ -2604,34 +3662,85 @@ function telaAdmin() {
   $("#adm-torneio").onclick = () => telaTorneio();
   $("#adm-inscricoes").onclick = () => telaInscricoesAdm(null);
   $("#adm-pdf").onclick = ev => baixarPdfInscricoes(ev.target);
+  $("#adm-pdf-sem-contatos").onclick = ev => baixarPdfInscricoes(ev.target, true);
   $("#adm-erros").onclick = telaErros;
   const soLider = () => { if (papel === "adm") { toast("Só o líder cria e apaga administradores."); return false; } return true; };
   $("#adm-novo-adm").onclick = () => { if (soLider()) telaAdms(); };
   $("#adm-apagar-adm").onclick = () => { if (soLider()) telaAdms(); };
   tela.querySelectorAll("[data-vagas]").forEach(b => b.onclick = () => ajustarVagas(b.dataset.vagas));
+  /* Melhoria 6: toda mudança de banner/carrossel (adicionar, apagar,
+     trocar ordem) mostra antes a prévia do que a região vai ver —
+     fotos na ordem final — e só publica ao confirmar. A publicação
+     grava só a foto que mudou (diff por posição). */
+  const previaFotos = (tipo, depois) => {
+    const ehBanner = tipo === "banner";
+    const antes = (ehBanner ? S.banners : S.carrossel).slice();
+    const caixa = $(ehBanner ? "#adm-banner-previa" : "#adm-car-previa");
+    if (!caixa) return;
+    const diff = diffFotosPublicadas(antes, depois);
+    const sobem = diff.gravar.length;
+    caixa.innerHTML = `
+      <p class="sub" style="margin-top:12px"><strong>Prévia — é assim que a região vai ver</strong>
+        (${depois.length} ${ehBanner ? "banner(es)" : "imagem(ns)"}, nesta ordem).
+        ${sobem ? `Só ${sobem} foto(s) nova(s)/alterada(s) sobe(m) para a central; as outras não são reenviadas.`
+          : "Nenhuma foto nova sobe: só a ordem/quantidade muda na central."}</p>
+      ${depois.length ? `<div class="previa-banners">${depois.map((src, i) => `
+        <figure style="margin:0;text-align:center">
+          <img class="previa-img ${ehBanner ? "previa-banner" : "previa-car"}" src="${src}" alt="Prévia ${i + 1}">
+          <figcaption class="mini">${i + 1}${antes.includes(src) ? "" : " • nova"}</figcaption>
+        </figure>`).join("")}</div>`
+        : `<p class="sub">${ehBanner ? "Sem banner: aparece o cartão padrão do campeonato." : "Carrossel vazio: aparece o aviso de fotos dos eventos."}</p>`}
+      <div class="linha-botoes">
+        <button class="btn pequeno" id="adm-fotos-publicar">Publicar assim</button>
+        <button class="btn pequeno claro" id="adm-fotos-cancelar">Cancelar</button>
+      </div>`;
+    caixa.querySelector("#adm-fotos-cancelar").onclick = () => {
+      caixa.innerHTML = "";
+    };
+    caixa.querySelector("#adm-fotos-publicar").onclick = async ev => {
+      ev.target.disabled = true;
+      ev.target.textContent = "Publicando na central…";
+      const ok = ehBanner
+        ? await publicarBanners(depois, antes)
+        : await publicarCarrossel(depois, antes);
+      if (ok) {
+        toast(ehBanner ? "Banners publicados!" : "Carrossel publicado!");
+        telaAdmin();
+      } else {
+        ev.target.disabled = false;
+        ev.target.textContent = "Publicar assim";
+      }
+    };
+    caixa.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+  const moverFoto = (lista, i, direcao) => {
+    const depois = lista.slice();
+    const j = i + direcao;
+    if (j < 0 || j >= depois.length) return depois;
+    [depois[i], depois[j]] = [depois[j], depois[i]];
+    return depois;
+  };
   tela.querySelectorAll("[data-remover-car]").forEach(b => b.onclick = () => {
-    confirmar("Remover esta imagem?", "Ela sai do carrossel da tela inicial de todo mundo da região.", async () => {
-      S.carrossel.splice(parseInt(b.dataset.removerCar, 10), 1);
-      await publicarCarrossel();
-      telaAdmin();
-    });
+    const depois = S.carrossel.slice();
+    depois.splice(parseInt(b.dataset.removerCar, 10), 1);
+    previaFotos("carrossel", depois);
+  });
+  tela.querySelectorAll("[data-mover-car]").forEach(b => b.onclick = () => {
+    const [i, d] = b.dataset.moverCar.split("|").map(Number);
+    previaFotos("carrossel", moverFoto(S.carrossel, i, d));
   });
   tela.querySelectorAll("[data-remover-banner]").forEach(b => b.onclick = () => {
-    confirmar("Remover este banner?", "Ele sai da pilha de banners da tela inicial de todo mundo da região.", async () => {
-      const antes = S.banners.slice();
-      S.banners.splice(parseInt(b.dataset.removerBanner, 10), 1);
-      if (await publicarBanners()) { toast("Banner removido."); telaAdmin(); }
-      else S.banners = antes;
-    });
+    const depois = S.banners.slice();
+    depois.splice(parseInt(b.dataset.removerBanner, 10), 1);
+    previaFotos("banner", depois);
+  });
+  tela.querySelectorAll("[data-mover-banner]").forEach(b => b.onclick = () => {
+    const [i, d] = b.dataset.moverBanner.split("|").map(Number);
+    previaFotos("banner", moverFoto(S.banners, i, d));
   });
   const btnApagarBanners = $("#adm-banner-apagar-todos");
   if (btnApagarBanners) btnApagarBanners.onclick = () =>
-    confirmar("Apagar todos os banners?", "A pilha de banners sai da tela inicial de todo mundo da região.", async () => {
-      const antes = S.banners.slice();
-      S.banners = [];
-      if (await publicarBanners()) { toast("Banners apagados."); telaAdmin(); }
-      else S.banners = antes;
-    });
+    previaFotos("banner", []);
   $("#adm-banner-add").onclick = () => {
     const faltam = MAX_BANNERS - (S.banners || []).length;
     if (faltam <= 0) {
@@ -2639,18 +3748,8 @@ function telaAdmin() {
       return;
     }
     escolherImagens(900, 1200, faltam, imgs => {
-      $("#adm-banner-previa").innerHTML = `
-        <p class="sub" style="margin-top:12px">Prévia — ${imgs.length === 1 ? "é assim que vai ficar" : imgs.length + " banners novos"}:</p>
-        <div class="previa-banners">${imgs.map(img =>
-          `<img class="previa-img previa-banner" src="${img.dataUrl}" alt="Prévia do banner">`).join("")}</div>
-        <button class="btn" id="adm-banner-publicar">Publicar ${imgs.length === 1 ? "banner" : imgs.length + " banners"}</button>`;
-      $("#adm-banner-publicar").onclick = async ev => {
-        ev.target.disabled = true; ev.target.textContent = "Publicando na central…";
-        const antes = S.banners.slice();
-        S.banners = [...antes, ...imgs.map(i => i.dataUrl)].slice(0, MAX_BANNERS);
-        if (await publicarBanners()) { toast("Banner publicado!"); telaAdmin(); }
-        else { S.banners = antes; ev.target.disabled = false; ev.target.textContent = "Publicar banner"; }
-      };
+      previaFotos("banner",
+        [...S.banners, ...imgs.map(i => i.dataUrl)].slice(0, MAX_BANNERS));
     });
   };
   $("#adm-car-add").onclick = () => {
@@ -2659,49 +3758,75 @@ function telaAdmin() {
       return;
     }
     escolherImagem(900, 900, img => {
-      $("#adm-car-previa").innerHTML = `
-        <p class="sub" style="margin-top:12px">Prévia — é assim que vai ficar:</p>
-        <img class="previa-img previa-car" src="${img.dataUrl}" alt="Prévia da imagem">
-        <button class="btn" id="adm-car-publicar">Publicar no carrossel</button>`;
-      $("#adm-car-publicar").onclick = async ev => {
-        ev.target.disabled = true; ev.target.textContent = "Publicando na central…";
-        S.carrossel.push(img.dataUrl);
-        if (await publicarCarrossel()) { toast("Imagem publicada!"); telaAdmin(); }
-        else { S.carrossel.pop(); ev.target.disabled = false; ev.target.textContent = "Publicar no carrossel"; }
-      };
+      previaFotos("carrossel", [...S.carrossel, img.dataUrl]);
     });
   };
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
-/* Publica a pilha inteira: imagens/ban0..ban9 (apaga os que sobrarem),
-   regioes.qtdBanners + versaoBanners (conferência leve/cache) e mantém
-   o banner antigo (imagens/banner + bannerVersao) sincronizado com o
-   primeiro, para versões antigas do app/site continuarem vendo banner. */
-async function publicarBanners() {
+/* Melhoria 6: diff de fotos publicadas (igual Regras.diffFotosPublicadas
+   do app). Identidade = conteúdo da foto; posição com a mesma foto de
+   antes não regrava. gravar = índices ban{i}/car{i} cuja foto mudou;
+   apagar = posições que sobraram no fim. */
+function diffFotosPublicadas(antes, depois) {
+  const gravar = [], apagar = [];
+  (depois || []).forEach((foto, i) => {
+    if (foto !== (antes || [])[i]) gravar.push(i);
+  });
+  for (let i = (depois || []).length; i < (antes || []).length; i++)
+    apagar.push(i);
+  return { gravar, apagar };
+}
+/* Publica SÓ a foto que mudou: grava ban{i} apenas das posições do
+   diff, apaga só as que sobraram e atualiza o documento leve da
+   região (qtdBanners + bannersVersoes por foto + versaoBanners).
+   O banner antigo (imagens/banner + bannerVersao) acompanha o
+   primeiro só quando ele muda, para app/site antigos continuarem
+   vendo um banner (leitura antiga compatível). Antes de gravar,
+   confere 1 leitura leve: se outra liderança publicou depois da
+   nossa leitura, para e pede para atualizar — nunca publica por
+   cima às cegas nem reenvia tudo. */
+async function publicarBanners(depois, antes) {
+  if (!ehOrganizadorConhecido()) { toast("Só a liderança publica banners."); return false; }
   const id = S.perfil.regiaoId, agora = Date.now();
-  const banners = (S.banners || []).slice(0, MAX_BANNERS);
+  const banners = (depois || []).filter(dataUrlJpegValida).slice(0, MAX_BANNERS);
+  const anteriores = (antes || []).filter(dataUrlJpegValida).slice(0, MAX_BANNERS);
   try {
-    const ops = banners.map((src, i) => ({
+    const remoto = await dbGet(`regioes/${id}`).catch(() => null);
+    if (remoto && (remoto.versaoBanners || 0) !== (S.regiao.versaoBanners || 0)) {
+      toast("Outra liderança mexeu nos banners agora há pouco. Atualize a tela e confira antes de publicar.");
+      return false;
+    }
+    const diff = diffFotosPublicadas(anteriores, banners);
+    const versoesAntes = (S.bannersVersoes && S.bannersVersoes.length)
+      ? S.bannersVersoes
+      : anteriores.map(() => S.regiao.versaoBanners || 0);
+    const versoes = banners.map((foto, i) =>
+      diff.gravar.includes(i) ? agora + i : (versoesAntes[i] || agora + i));
+    const ops = diff.gravar.map(i => ({
       tipo: "set", path: `regioes/${id}/imagens/ban${i}`,
-      dados: { base64: src.split(",")[1], versao: agora + i, atualizadoEm: agora },
+      dados: { base64: banners[i].split(",")[1], versao: versoes[i], atualizadoEm: agora },
     }));
-    for (let i = banners.length; i < MAX_BANNERS; i++)
-      ops.push({ tipo: "delete", path: `regioes/${id}/imagens/ban${i}` });
-    if (banners.length) ops.push({
-      tipo: "set", path: `regioes/${id}/imagens/banner`,
-      dados: { base64: banners[0].split(",")[1], versao: agora, atualizadoEm: agora } });
-    else ops.push({ tipo: "delete", path: `regioes/${id}/imagens/banner` });
+    diff.apagar.forEach(i =>
+      ops.push({ tipo: "delete", path: `regioes/${id}/imagens/ban${i}` }));
+    if (!banners.length && anteriores.length)
+      ops.push({ tipo: "delete", path: `regioes/${id}/imagens/banner` });
+    else if (banners.length && banners[0] !== anteriores[0])
+      ops.push({ tipo: "set", path: `regioes/${id}/imagens/banner`,
+        dados: { base64: banners[0].split(",")[1], versao: versoes[0], atualizadoEm: agora } });
     ops.push({ tipo: "update", path: `regioes/${id}`, dados: {
-      qtdBanners: banners.length, versaoBanners: agora,
-      bannerVersao: banners.length ? agora : 0,
+      qtdBanners: banners.length, bannersVersoes: versoes,
+      versaoBanners: agora,
+      bannerVersao: banners.length ? versoes[0] : 0,
       versao: agora, atualizadoEm: agora } });
     await dbBatch(ops);
     S.banners = banners;
+    S.bannersVersoes = versoes;
     S.banner = banners[0] || null;
     S.regiao.qtdBanners = banners.length;
+    S.regiao.bannersVersoes = versoes;
     S.regiao.versaoBanners = agora;
-    S.regiao.bannerVersao = banners.length ? agora : 0;
-    LS.set("bannersCache", { id, versao: agora, banners });
+    S.regiao.bannerVersao = banners.length ? versoes[0] : 0;
+    LS.set("bannersCache", { id, versao: agora, versoes, banners });
     return true;
   } catch (e) {
     registrarErro("admin", "publicar banners: " + (e.code || "") + " " + (e.message || e));
@@ -2709,22 +3834,38 @@ async function publicarBanners() {
     return false;
   }
 }
-async function publicarCarrossel() {
+/* Carrossel idem: só car{i} da posição que mudou; versão por foto
+   preservada nas que não mudaram (ninguém rebaixa as outras). */
+async function publicarCarrossel(depois, antes) {
+  if (!ehOrganizadorConhecido()) { toast("Só a liderança publica no carrossel."); return false; }
   const id = S.perfil.regiaoId, agora = Date.now();
+  const carrossel = (depois || []).filter(dataUrlJpegValida).slice(0, MAX_CARROSSEL);
+  const anteriores = (antes || []).filter(dataUrlJpegValida).slice(0, MAX_CARROSSEL);
   try {
-    const ops = S.carrossel.map((src, i) => ({
+    const remoto = await dbGet(`regioes/${id}`).catch(() => null);
+    if (remoto && JSON.stringify(remoto.carrosselVersoes || [])
+        !== JSON.stringify(S.regiao.carrosselVersoes || [])) {
+      toast("Outra liderança mexeu no carrossel agora há pouco. Atualize a tela e confira antes de publicar.");
+      return false;
+    }
+    const diff = diffFotosPublicadas(anteriores, carrossel);
+    const versoesAntes = S.carrosselVersoes || [];
+    const versoes = carrossel.map((foto, i) =>
+      diff.gravar.includes(i) ? agora + i : (versoesAntes[i] || agora + i));
+    const ops = diff.gravar.map(i => ({
       tipo: "set", path: `regioes/${id}/imagens/car${i}`,
-      dados: { base64: src.split(",")[1], versao: agora + i, atualizadoEm: agora },
+      dados: { base64: carrossel[i].split(",")[1], versao: versoes[i], atualizadoEm: agora },
     }));
-    for (let i = S.carrossel.length; i < MAX_CARROSSEL; i++)
-      ops.push({ tipo: "delete", path: `regioes/${id}/imagens/car${i}` });
+    diff.apagar.forEach(i =>
+      ops.push({ tipo: "delete", path: `regioes/${id}/imagens/car${i}` }));
     ops.push({ tipo: "update", path: `regioes/${id}`, dados: {
-      carrosselVersoes: S.carrossel.map((_, i) => agora + i), versao: agora, atualizadoEm: agora } });
+      carrosselVersoes: versoes, versao: agora, atualizadoEm: agora } });
     await dbBatch(ops);
-    S.regiao.carrosselVersoes = S.carrossel.map((_, i) => agora + i);
-    if (S.carrossel.join("").length < 3500000)
-      LS.set("carrosselCache", { id, versoes: S.regiao.carrosselVersoes,
-        imagens: S.carrossel.slice() });
+    S.carrossel = carrossel;
+    S.carrosselVersoes = versoes;
+    S.regiao.carrosselVersoes = versoes;
+    if (carrossel.join("").length < 3500000)
+      LS.set("carrosselCache", { id, versoes, imagens: carrossel.slice() });
     return true;
   } catch (e) {
     registrarErro("admin", "publicar carrossel: " + (e.code || "") + " " + (e.message || e));
@@ -2830,12 +3971,12 @@ function ajustarVagas(modalidade) {
     <p class="sub">${ehModalidadeIndividual(modalidade)
       ? "Quantas vagas de inscrição individual?"
       : "Quantos jogadores no time, contando os reservas?"}</p>
-    <input class="campo" id="vagas-num" type="number" min="1" max="60" value="${atual}" inputmode="numeric">
+    <input class="campo" id="vagas-num" type="number" min="1" max="40" value="${atual}" inputmode="numeric">
     <button class="btn" id="vagas-salvar">Salvar</button>
     <button class="btn branco" onclick="fecharModal()">Cancelar</button>`);
   $("#vagas-salvar").onclick = async ev => {
     const n = parseInt($("#vagas-num").value, 10);
-    if (!n || n < 1 || n > 60) { toast("Coloque um número de 1 a 60."); return; }
+    if (!n || n < 1 || n > 40) { toast("Coloque um número de 1 a 40."); return; }
     ev.target.disabled = true;
     const vagas = Object.assign({}, S.regiao.vagas || {}, { [modalidade]: n });
     try {
@@ -2851,22 +3992,156 @@ function ajustarVagas(modalidade) {
 }
 
 
+/* Pessoas reais de um documento (igual pessoasDe do app): individual
+   vale 1; equipe = capitão (se houver) + jogadores. */
+function pessoasDoTime(t) {
+  if (ehInscricaoIndividual(t)) return 1;
+  const cap = (t.capitao && t.capitao.nome) || t.capitaoNome ? 1 : 0;
+  return cap + (t.jogadores || []).length;
+}
+/* Melhoria 1: vagas na administração — total do contador × teto por
+   modalidade/gênero, com alerta quando o contador diverge da
+   contagem real das inscrições (lotação fantasma). Só lê ao tocar
+   em "Conferir" (economia de cota); corrigir é botão da liderança
+   com confirmação, nunca automático. */
+async function lerConferenciaVagas() {
+  const regiaoId = S.perfil.regiaoId;
+  const [times, contadores] = await Promise.all([
+    dbList(`regioes/${regiaoId}/times`),
+    dbList(`regioes/${regiaoId}/contadores`).catch(() => []),
+  ]);
+  const reais = {};
+  for (const t of times) {
+    if (!t.modalidade) continue;
+    const chave = chaveContador(t.modalidade, generoDe(t));
+    reais[chave] = (reais[chave] || 0) + pessoasDoTime(t);
+  }
+  const porChave = {};
+  for (const c of contadores) porChave[c._id] = c;
+  const linhas = [];
+  for (const m of window.MODALIDADES) {
+    for (const genero of ["masculino", "feminino"]) {
+      const chave = chaveContador(m.nome, genero);
+      const contador = porChave[chave] || null;
+      const teto = Math.max(tetoModalidade(m.nome, vagasDe(m.nome)),
+        contador ? (Number(contador.vagas) || 0) : 0);
+      const totalContador = contador ? (Number(contador.total) || 0) : null;
+      const real = reais[chave] || 0;
+      linhas.push({ modalidade: m.nome, genero, chave, teto, real,
+        totalContador,
+        divergente: totalContador === null ? real > 0
+          : totalContador !== real });
+    }
+  }
+  return linhas;
+}
+async function conferirVagasAdm(botao) {
+  const caixa = $("#adm-vagas-conferencia");
+  if (!caixa) return;
+  if (botao) botao.disabled = true;
+  caixa.innerHTML = `<p class="sub" style="margin-top:10px">Conferindo na central…</p>`;
+  try {
+    const linhas = await lerConferenciaVagas();
+    const divergentes = linhas.filter(l => l.divergente);
+    const comGente = linhas.filter(l => l.real > 0
+      || (l.totalContador || 0) > 0 || l.divergente);
+    caixa.innerHTML = `
+      <p class="sub" style="margin-top:10px"><strong>Vagas ocupadas na central</strong>
+        (contador × teto, por modalidade e gênero):</p>
+      ${divergentes.length
+        ? `<p class="sub" style="color:#b26a00"><strong>Atenção:</strong>
+            ${divergentes.length} contador(es) divergem da contagem real
+            das inscrições — pode lotar ou liberar vaga errado.</p>`
+        : `<p class="sub">Contadores conferem com as inscrições reais.</p>`}
+      ${comGente.length ? comGente.map(l => `<div class="linha-item">
+          <div class="cresce"><strong>${esc(l.modalidade)}</strong>
+            (${esc(rotuloGenero(l.genero).toLowerCase())})
+            <div class="mini">${l.totalContador === null
+              ? "sem contador na central"
+              : l.totalContador + " no contador"} × teto de ${l.teto}
+              • ${l.real} inscrito(s) de verdade${l.divergente
+                ? " — <strong>divergente</strong>" : ""}</div></div>
+        </div>`).join("")
+        : `<p class="sub">Nenhuma inscrição ainda nesta região.</p>`}
+      ${divergentes.length ? `<div class="linha-botoes">
+          <button class="btn pequeno" id="adm-vagas-corrigir">Corrigir contadores divergentes</button>
+        </div>` : ""}`;
+    const bCorrigir = $("#adm-vagas-corrigir");
+    if (bCorrigir) bCorrigir.onclick = () => confirmar(
+      "Corrigir os contadores?",
+      "Os contadores divergentes passam a valer a contagem real das "
+      + "inscrições de agora (" + divergentes.map(l =>
+          l.modalidade + " " + rotuloGenero(l.genero).toLowerCase()
+          + ": " + (l.totalContador === null ? "sem contador" : l.totalContador)
+          + " → " + l.real).join("; ")
+      + "). Nenhuma inscrição é apagada.",
+      async () => {
+        bCorrigir.disabled = true;
+        try {
+          /* relê na hora de corrigir: inscrição que entrou depois da
+             conferência não é apagada da contagem */
+          const frescas = (await lerConferenciaVagas())
+            .filter(l => l.divergente);
+          const agora = Date.now();
+          await dbBatch(frescas.map(l => ({ tipo: "set",
+            path: `regioes/${S.perfil.regiaoId}/contadores/${l.chave}`,
+            dados: { total: l.real,
+              vagas: tetoModalidade(l.modalidade, vagasDe(l.modalidade)),
+              atualizadoEm: agora } })));
+          toast("Contadores corrigidos para a contagem real.");
+          conferirVagasAdm(botao);
+        } catch (e) {
+          registrarErro("admin", "corrigir contadores: " + (e.message || e));
+          bCorrigir.disabled = false;
+          toast("Não consegui corrigir agora. Confira a internet e o seu acesso.");
+        }
+      });
+  } catch (e) {
+    registrarErro("admin", "conferir vagas: " + (e.message || e));
+    caixa.innerHTML = `<p class="sub" style="margin-top:10px">Não consegui
+      conferir na central agora. Confira a internet e tente de novo.</p>`;
+  } finally { if (botao) botao.disabled = false; }
+}
+
 /* Admin salvou vagas: (re)cria os 40 contadores (20 modalidades x
-   M/F) com o total real de pessoas e os marcadores de capitão dos
-   times que já existem — migração/backfill do modelo da central. */
+   M/F) com o total real de pessoas e vagas = teto da modalidade,
+   e os marcadores que faltam dos times que já existem (capitaes/
+   + jogadores/ do capitão e jogadores/ de cada jogador com uid)
+   — migração/backfill do modelo da central. Marcador é
+   create-only: quem já existe não é regravado (set em cima viraria
+   update e a regra derrubaria o lote inteiro). */
 async function sincronizarContadoresEMarcadores() {
   const regiaoId = S.perfil.regiaoId, agora = Date.now();
   const times = await dbList(`regioes/${regiaoId}/times`).catch(() => []);
+  const existentes = new Set();
+  for (const colecao of ["capitaes", "jogadores"]) {
+    const docs = await dbList(`regioes/${regiaoId}/${colecao}`)
+      .catch(() => []);
+    for (const d of docs)
+      existentes.add(`regioes/${regiaoId}/${colecao}/${d._id}`);
+  }
   const totais = {};
   const ops = [];
+  const opMarcador = (path, uid, t) => {
+    if (existentes.has(path)) return;
+    existentes.add(path);   /* mesmo uid em 2 times antigos: 1 só */
+    ops.push({ tipo: "set", path,
+      dados: dadosMarcador(uid, t.modalidade, generoDe(t), t._id,
+        t.criadoEm || agora) });
+  };
   for (const t of times) {
     const chave = chaveContador(t.modalidade, generoDe(t));
-    totais[chave] = (totais[chave] || 0)
-      + (ehInscricaoIndividual(t) ? 1 : 1 + (t.jogadores || []).length);
-    if (!ehInscricaoIndividual(t) && t.criadoPorUid) {
-      ops.push({ tipo: "set",
-        path: pathMarcadorCapitao(regiaoId, t.modalidade, generoDe(t), t.criadoPorUid),
-        dados: { uid: t.criadoPorUid, modalidadeId: slug(t.modalidade), genero: generoDe(t), codigo: t._id, criadoEm: t.criadoEm || agora } });
+    totais[chave] = (totais[chave] || 0) + pessoasDoTime(t);
+    if (ehInscricaoIndividual(t)) continue;
+    if (t.criadoPorUid) {
+      opMarcador(pathMarcadorCapitao(regiaoId, t.modalidade,
+        generoDe(t), t.criadoPorUid), t.criadoPorUid, t);
+      opMarcador(pathMarcadorJogador(regiaoId, t.modalidade,
+        generoDe(t), t.criadoPorUid), t.criadoPorUid, t);
+    }
+    for (const j of t.jogadores || []) {
+      if (j && j.uid) opMarcador(pathMarcadorJogador(regiaoId,
+        t.modalidade, generoDe(t), j.uid), j.uid, t);
     }
   }
   for (const m of window.MODALIDADES) {
@@ -2874,7 +4149,8 @@ async function sincronizarContadoresEMarcadores() {
       ops.push({ tipo: "set",
         path: `regioes/${regiaoId}/contadores/${chaveContador(m.nome, genero)}`,
         dados: { total: totais[chaveContador(m.nome, genero)] || 0,
-          vagas: vagasDe(m.nome), atualizadoEm: agora } });
+          vagas: tetoModalidade(m.nome, vagasDe(m.nome)),
+          atualizadoEm: agora } });
     }
   }
   for (let i = 0; i < ops.length; i += 400) await dbBatch(ops.slice(i, i + 400));
@@ -2882,6 +4158,13 @@ async function sincronizarContadoresEMarcadores() {
 
 /* ---------------- administradores (só o líder) ---------------- */
 async function telaAdms() {
+  const papel = await papelAtual();
+  if (papel !== "lider" && papel !== "dono") {
+    toast("Só o líder cria e apaga administradores.");
+    if (papel) { S.papel = papel; telaAdmin(); } else abrirAdministracao();
+    return;
+  }
+  S.papel = papel;
   S.telaAtual = "adms"; mostrarTopo(true);
   tela.innerHTML = `<div class="carregando">Carregando administradores…</div>`;
   let adms = [];
@@ -2933,7 +4216,17 @@ async function telaAdms() {
   tela.querySelectorAll("[data-apagar-adm]").forEach(b => b.onclick = () => {
     confirmar("Apagar " + b.dataset.nome + "?", "Ele perde o acesso de administrador na hora.", async () => {
       try {
-        await dbUpdate(`regioes/${S.perfil.regiaoId}/adms/${b.dataset.apagarAdm}`, { ativo: false, atualizadoEm: Date.now() });
+        /* Desativa E apaga as sessões dele: acesso morre na hora. */
+        const regiaoId = S.perfil.regiaoId;
+        let sessoes = [];
+        try { sessoes = await dbList(`regioes/${regiaoId}/sessoesAdm`); } catch (e) {}
+        const ops = [{ tipo: "update",
+          path: `regioes/${regiaoId}/adms/${b.dataset.apagarAdm}`,
+          dados: { ativo: false, atualizadoEm: Date.now() } }];
+        sessoes.filter(x => x.nomeChave === b.dataset.apagarAdm)
+          .forEach(x => ops.push({ tipo: "delete",
+            path: `regioes/${regiaoId}/sessoesAdm/${x._id}` }));
+        await dbBatch(ops);
         toast("Administrador apagado."); telaAdms();
       } catch (e) { registrarErro("adms", "apagar ADM: " + (e.message || e)); toast("Não consegui apagar agora."); }
     });
@@ -2962,7 +4255,7 @@ async function telaAdms() {
       ev.target.disabled = false; toast("Não consegui criar agora.");
     }
   };
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 
 
@@ -3004,12 +4297,20 @@ async function logoDataUrl() {
     leitor.readAsDataURL(blob);
   });
 }
-async function baixarPdfInscricoes(botao) {
+/* semContatos=true: PDF sem WhatsApp, sem idade e sem selo de menor
+   (só nome/modalidade/gênero/time/capitão), arquivo -sem-contatos.
+   As duas versões continuam só da liderança (mesma guarda). */
+async function baixarPdfInscricoes(botao, semContatos) {
+  if (!(await papelAtual())) {
+    toast("O PDF das inscrições é só da liderança.");
+    return;
+  }
   const textoOriginal = botao ? botao.textContent : "";
   if (botao) { botao.disabled = true; botao.textContent = "Gerando PDF…"; }
   try {
     const times = await dbList(`regioes/${S.perfil.regiaoId}/times`);
-    const grupos = window.PdfInscricoes.agrupar(times, window.MODALIDADES);
+    const grupos = window.PdfInscricoes.agrupar(times, window.MODALIDADES,
+      !!semContatos);
     if (!grupos.length) {
       toast("Ainda não há inscrições nesta região para gerar o PDF.");
       return;
@@ -3028,11 +4329,17 @@ async function baixarPdfInscricoes(botao) {
     const hoje = new Date();
     const data = hoje.toLocaleDateString("pt-BR",
       { day: "numeric", month: "long", year: "numeric" });
-    const doc = window.PdfInscricoes.gerar(
-      { cidade: S.perfil.regiaoNome, data, modalidades: grupos, logo, simbolos }, JsPDF);
+    const dadosPdf = { cidade: S.perfil.regiaoNome, data, modalidades: grupos,
+      logo, simbolos, semContatos: !!semContatos };
+    const doc = window.PdfInscricoes.gerar(dadosPdf, JsPDF);
     const iso = hoje.toISOString().slice(0, 10);
-    doc.save(`inscricoes-esportes-fju-${slug(S.perfil.regiaoNome)}-${iso}.pdf`);
-    toast("PDF das inscrições baixado!");
+    doc.save(`inscricoes-esportes-fju-${slug(S.perfil.regiaoNome)}-${iso}` +
+      (semContatos ? "-sem-contatos" : "") + ".pdf");
+    toast(dadosPdf.embutidoTorneio
+      ? (semContatos ? "PDF sem contatos baixado!"
+                     : "PDF das inscrições baixado!")
+      : "PDF baixado, mas os dados do torneio não foram embutidos. "
+        + "Gere de novo antes de importar no sorteio.");
   } catch (e) {
     registrarErro("admInscricoes", "gerar PDF: " + (e.code || "") + " " + (e.message || e));
     toast("Não consegui gerar o PDF. Confira a internet e o seu acesso e tente de novo.");
@@ -3083,6 +4390,14 @@ async function baixarPdfTorneio(estado, botao) {
 
 /* ---------------- inscrições na ADM ---------------- */
 async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
+  const papelInsc = await papelAtual();
+  if (!papelInsc) {
+    S.papel = null;
+    toast("Inscrições recebidas são só da liderança.");
+    abrirAdministracao();
+    return;
+  }
+  S.papel = papelInsc;
   S.filtroInscAdmAtual = modalidadeFiltro;
   S.generoInscAdmAtual = generoFiltro === "feminino" ? "feminino" : "masculino";
   const genero = S.generoInscAdmAtual;
@@ -3108,7 +4423,7 @@ async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
       </div>
       <a class="btn pequeno claro" style="text-decoration:none" target="_blank" rel="noopener"
          href="https://wa.me/${whatsappDigitos(p.whats)}">WhatsApp</a>
-      <button class="btn pequeno" data-contato="${esc(p.nome)}|${esc(p.whats)}">+ Contatos</button>
+      <button class="btn pequeno" data-contato-nome="${esc(p.nome)}" data-contato-whats="${esc(p.whats)}">+ Contatos</button>
       ${remover ? `<button class="btn pequeno perigo" ${remover}>Remover</button>` : ""}
     </div>`;
   const pessoasDe = docs => docs.reduce((a, t) =>
@@ -3126,8 +4441,8 @@ async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
     ${faixa("Inscrições", "Separadas por modalidade e gênero")}
     <div class="cartao">
       <h2>PDF das inscrições</h2>
-      <p class="sub">Todas as modalidades com inscrições desta região, masculino e feminino separados, com nome, idade e contato de cada pessoa.</p>
-      <div class="linha-botoes"><button class="btn pequeno" id="insc-pdf">Baixar PDF das inscrições</button></div>
+      <p class="sub">Todas as modalidades com inscrições desta região, masculino e feminino separados, com nome, idade e contato de cada pessoa. O PDF sem contatos leva só nome, modalidade, gênero, time e capitão.</p>
+      <div class="linha-botoes"><button class="btn pequeno" id="insc-pdf">Baixar PDF das inscrições</button><button class="btn pequeno claro" id="insc-pdf-sem-contatos">PDF sem contatos</button></div>
     </div>
     ${window.MODALIDADES.map(m => {
       const docs = times.filter(t => t.modalidade === m.nome);
@@ -3165,10 +4480,8 @@ async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
     <button class="btn branco" id="insc-voltar">Voltar à administração</button>`;
   tela.querySelectorAll("[data-mod]").forEach(b => b.onclick = () => telaInscricoesAdm(b.dataset.mod, genero));
   tela.querySelectorAll("[data-genero-adm]").forEach(b => b.onclick = () => telaInscricoesAdm(selecionada, b.dataset.generoAdm));
-  tela.querySelectorAll("[data-contato]").forEach(b => b.onclick = () => {
-    const [nome, whats] = b.dataset.contato.split("|");
-    salvarContato(nome, whats);
-  });
+  tela.querySelectorAll("[data-contato-nome]").forEach(b => b.onclick = () =>
+    salvarContato(b.dataset.contatoNome, b.dataset.contatoWhats));
   const recarregarAdm = () => telaInscricoesAdm(selecionada, genero);
   tela.querySelectorAll("[data-excluir-time]").forEach(b => b.onclick = () => {
     const t = times.find(x => x._id === b.dataset.excluirTime);
@@ -3184,15 +4497,22 @@ async function telaInscricoesAdm(modalidadeFiltro, generoFiltro) {
     if (t) removerJogadorSite(t, Number(indice), recarregarAdm);
   });
   $("#insc-pdf").onclick = ev => baixarPdfInscricoes(ev.target);
+  $("#insc-pdf-sem-contatos").onclick = ev => baixarPdfInscricoes(ev.target, true);
   $("#insc-voltar").onclick = telaAdmin;
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
-function salvarContato(nome, whats) {
+function salvarContato(nomeBruto, whats) {
   // baixa um cartão de contato (vCard) já preenchido: o celular oferece salvar
-  const vcard = ["BEGIN:VCARD", "VERSION:3.0", `FN:${nome}`, `TEL;TYPE=CELL:+${whatsappDigitos(whats)}`, "END:VCARD"].join("\r\n");
+  const nome = String(nomeBruto || "").trim() || "Contato";
+  const escaparVCard = t => String(t).replace(/\\/g, "\\\\")
+    .replace(/\r\n|\r|\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+  const digitos = whatsappDigitos(whats || "");
+  const vcard = ["BEGIN:VCARD", "VERSION:3.0", `FN:${escaparVCard(nome)}`,
+    ...(digitos.length > 2 ? [`TEL;TYPE=CELL:+${digitos}`] : []),
+    "END:VCARD"].join("\r\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([vcard], { type: "text/vcard" }));
-  a.download = nome.replace(/[^\p{L}\p{N} ]/gu, "") + ".vcf";
+  a.download = (nome.replace(/[^\p{L}\p{N} ]/gu, "").trim() || "contato") + ".vcf";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast("Contato pronto para salvar: " + nome);
@@ -3228,7 +4548,7 @@ function telaErros() {
     ev.target.disabled = false; ev.target.textContent = "Enviar falhas para a central de desenvolvimento";
     setTimeout(telaErros, 600);
   };
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 
 /* Conferência do dono SEM envenenar: timeout/falha NÃO vira "não é dono"
@@ -3244,9 +4564,12 @@ async function conferirDono() {
 }
 /* ---------------- área do dono ---------------- */
 async function telaDono() {
+  /* Trava própria: só conta do dono ou código de dono conferido
+     nesta sessão — chamar a tela direto não abre a área. */
+  if (!S.ehDono && !S.donoCodigoOk) await conferirDono();
+  if (!S.ehDono && !S.donoCodigoOk) { telaCodigoDono(); return; }
   S.telaAtual = "dono"; mostrarTopo(true);
   tela.innerHTML = `<div class="carregando">Carregando a área do dono…</div>`;
-  if (!S.ehDono) await conferirDono(); // reconferência fresca ao abrir
   const aviso = S.ehDono ? "" : `
     <div class="aviso-vermelho">
       <strong>Conta Google ainda não é a do dono na central</strong>
@@ -3263,8 +4586,8 @@ async function telaDono() {
       <div id="dono-info" style="margin-top:12px"></div>
       <button class="btn" id="dono-gerar">Gerar código de líder</button>
       <button class="btn perigo" id="dono-trocar">Trocar líder (apagar o atual)</button>
-      <p class="ajuda">Trocar líder apaga o acesso do líder antigo e desativa os ADMs dele.
-        Banner, mensagens e inscrições da região ficam.</p>
+      <p class="ajuda">Trocar líder apaga o acesso do líder antigo, desativa os ADMs dele
+        e limpa convite, foto e mensagens antigas. Banner e inscrições da região ficam.</p>
     </div>
     <div class="cartao">
       <h2>Pessoas cadastradas</h2>
@@ -3349,11 +4672,29 @@ async function telaDono() {
         const id = idRegiao(seletor.valor), agora = Date.now();
         try {
           const adms = await dbList(`regioes/${id}/adms`);
+          let sessoes = [];
+          try { sessoes = await dbList(`regioes/${id}/sessoesAdm`); } catch (e) {}
           const ops = adms.filter(a => a.ativo !== false).map(a => ({
             tipo: "update", path: `regioes/${id}/adms/${a._id}`, dados: { ativo: false, atualizadoEm: agora } }));
+          /* sessões dos ADMs apagadas: ninguém continua dentro */
+          sessoes.forEach(x => ops.push({ tipo: "delete",
+            path: `regioes/${id}/sessoesAdm/${x._id}` }));
+          /* convite antigo morre junto (gera um novo depois) */
+          ops.push({ tipo: "delete", path: `regioes/${id}/privado/convite` });
           ops.push({ tipo: "update", path: `regioes/${id}`, dados: {
-            liderUid: "", liderNome: "", conviteHash: "", atualizadoEm: agora, versao: agora } });
+            liderUid: "", liderNome: "", liderFoto: "",
+            mensagem: "", mensagemTs: 0,
+            mensagemAdm: "", mensagemAdmNome: "", mensagemAdmTs: 0,
+            atualizadoEm: agora, versao: agora } });
+          /* campo legado do hash sai do documento público */
+          ops.push({ tipo: "deleteField", path: `regioes/${id}`,
+            campo: "conviteHash", dados: { atualizadoEm: agora } });
           await dbBatch(ops);
+          if (S.perfil && S.perfil.regiaoId === id && S.regiao) {
+            S.regiao.liderUid = ""; S.regiao.liderNome = "";
+            S.regiao.liderFoto = ""; S.regiao.mensagem = "";
+            S.regiao.mensagemAdm = ""; S.regiao.mensagemAdmNome = "";
+          }
           toast("Líder antigo apagado. Gere o código do novo líder.");
           info();
         } catch (e) {
@@ -3369,10 +4710,18 @@ async function telaDono() {
     try {
       const id = idRegiao(nome);
       await garantirRegiao(id, nomeExibicao(nome));
-      const config = (await dbGet("config/app")) || { regioes: [] };
-      const regioes = config.regioes || [];
-      if (!regioes.some(r => r.id === id)) regioes.push({ id, nome: nomeExibicao(nome) });
-      await dbSet("config/app", { regioes, atualizadoEm: Date.now() });
+      /* relê e mescla: nunca sobrescreve o resto do config/app nem
+         região cadastrada concorrente */
+      const config = await dbGet("config/app");
+      const regioes = (config && Array.isArray(config.regioes))
+        ? config.regioes.slice() : [];
+      if (!regioes.some(r => r.id === id))
+        regioes.push({ id, nome: nomeExibicao(nome) });
+      if (config) await dbUpdate("config/app",
+        { regioes, atualizadoEm: Date.now() });
+      else await dbSet("config/app", { regioes, atualizadoEm: Date.now() });
+      if (!regioesExtras.some(n => normalizarBusca(n) === normalizarBusca(nome)))
+        regioesExtras.push(nomeExibicao(nome));
       toast("Região cadastrada: " + nomeExibicao(nome));
       $("#dono-nova-regiao").value = "";
     } catch (e) {
@@ -3381,10 +4730,14 @@ async function telaDono() {
     }
     ev.target.disabled = false;
   };
-  $("#dono-admin").onclick = async () => { S.papel = await papelAtual() || "dono"; telaAdmin(); };
+  $("#dono-admin").onclick = async () => {
+    const papel = await papelAtual();
+    if (papel) { S.papel = papel; telaAdmin(); }
+    else abrirAdministracao();   // sem forçar papel de dono/ADM
+  };
   $("#dono-sair").onclick = telaInicio;
   carregarAreaDono();
-  window.scrollTo(0, 0);
+  rolarTopoOuPreservar();
 }
 
 /* Área do dono (v2.0): pessoas cadastradas (coleção usuarios), situação
@@ -3683,19 +5036,6 @@ function assinaturaConfereTorneio(estado) {
   return !!(S.user && guardada && guardada.uid === S.user.uid
     && guardada.assinatura === assinaturaTorneio(estado));
 }
-async function publicarTorneioPublico(estado) {
-  try {
-    if (DEMO || !S.user) return;
-    const canonico = siteParaCanonicoTorneio(estado);
-    canonico.times = canonico.times.map(t => ({ ...t, jogadores: (t.jogadores || []).map(j => ({ nome: j.nome || j })) }));
-    await dbSet("torneiosPublicos/" + S.user.uid, {
-      uid: S.user.uid, regiaoId: (S.perfil && S.perfil.regiaoId) || "",
-      regiaoNome: (S.perfil && S.perfil.regiaoNome) || "",
-      estado: JSON.stringify(canonico), atualizadoEm: Date.now(),
-      expireAt: expiraEm(30),
-    });
-  } catch (e) { /* espelho público é bônus: nunca trava o torneio */ }
-}
 async function enviarTorneioCentral(estado, forcar) {
   if (!S.user || DEMO) return false;
   if (!forcar && assinaturaConfereTorneio(estado)) return true;
@@ -3709,7 +5049,10 @@ async function enviarTorneioCentral(estado, forcar) {
       criadoEm: canonico.criadoEm, atualizadoEm: canonico.atualizadoEm,
     });
     marcarAssinaturaTorneio(estado);
-    publicarTorneioPublico(estado);
+    /* assistir torneio ao vivo removido (2026-12-31): o espelho
+       torneiosPublicos não é mais escrito; ideia guardada no
+       QUADRO.md/IDEIAS.md. Só a exclusão do torneio apaga o
+       espelho antigo do próprio organizador (limpeza). */
     return true;
   } catch (e) { registrarErroTorneioCentral(e); return false; }
 }
@@ -3738,6 +5081,8 @@ async function excluirTorneio() {
   torneioRegiaoAutoStatus = "";
   if (S.user && !DEMO) {
     try { await dbDelete(`torneios/${S.user.uid}`); }
+    catch (e) { registrarErroTorneioCentral(e); }
+    try { await dbDelete(`torneiosPublicos/${S.user.uid}`); }
     catch (e) { registrarErroTorneioCentral(e); }
   }
 }
@@ -3819,6 +5164,7 @@ async function sincronizarTorneioAoAbrir() {
           const docAtualizado = Number(doc.atualizadoEm) || 0;
           if (excluidoEm && docAtualizado <= excluidoEm) {
             dbDelete(`torneios/${S.user.uid}`).catch(registrarErroTorneioCentral);
+            dbDelete(`torneiosPublicos/${S.user.uid}`).catch(registrarErroTorneioCentral);
           } else {
             let canonico = null;
             try {
@@ -4097,6 +5443,14 @@ function analisarTextoPdfInscricoes(linhas) {
 }
 
 function telaTorneio(opcoes) {
+  if (!ehOrganizadorConhecido()) {
+    papelAtual().then(papel => {
+      if (papel) { S.papel = papel; telaTorneio(opcoes); }
+      else { toast("O torneio é organizado pela liderança.");
+        abrirAdministracao(); }
+    });
+    return;
+  }
   S.telaAtual = "torneio"; mostrarTopo(true);
   const estado = estadoTorneio();
   const regiaoNome = (S.perfil && S.perfil.regiaoNome) || "";
@@ -4274,6 +5628,7 @@ function telaTorneio(opcoes) {
       || Object.keys(estado.chaves).length || estado.criadoEm)
       ? `<button class="btn perigo" id="tor-limpar">Limpar todo o torneio</button>` : ""}
     <button class="btn branco" id="tor-voltar">Voltar à administração</button>`;
+  rolarTopoOuPreservar();
 
   const redesenhar = () => {
     salvarTorneio(estado);
@@ -4503,7 +5858,7 @@ function telaPerfil() {
     <h2>Meu perfil</h2>
     <p class="sub">${esc(S.perfil.nomeCompleto)}<br>${esc(S.user.email || "")}<br>${esc(S.perfil.regiaoNome)}</p>
     <div style="display:flex;align-items:center;gap:14px;margin:10px 0">
-      <div class="avatar" style="width:72px;height:72px;font-size:30px">${S.perfil.fotoPerfil ? `<img src="data:image/jpeg;base64,${S.perfil.fotoPerfil}" alt="">` : esc((S.perfil.nomeCompleto || "?").trim()[0].toUpperCase())}</div>
+      <div class="avatar" style="width:72px;height:72px;font-size:30px">${srcJpeg(S.perfil.fotoPerfil) ? `<img src="${srcJpeg(S.perfil.fotoPerfil)}" alt="">` : esc(inicialSegura(S.perfil.nomeCompleto))}</div>
       <p class="sub" style="margin:0">${S.perfil.fotoPerfil ? "Esta é a sua foto de perfil." : "Sem foto de perfil ainda. Coloque uma foto da galeria — se você for o líder, ela aparece no recado para toda a região."}</p>
     </div>
     <button class="btn claro" id="perfil-foto">${S.perfil.fotoPerfil ? "Trocar foto de perfil" : "Colocar foto de perfil"}</button>
@@ -4570,9 +5925,7 @@ function telaPerfil() {
   $("#perfil-erros").onclick = () => { fecharModal(); telaErros(); };
   $("#perfil-sair").onclick = async () => {
     fecharModal();
-    S.user = null; S.perfil = null; S.papel = null; S.nomeAdm = ""; S.ehDono = false;
-    atualizarSeloPendencias(0);
-    if (window.V27 && V27.trocarRegiao) V27.trocarRegiao();
+    limparSessaoLocal();
     if (!DEMO && auth) await auth.signOut();
     telaEntrada();
   };
@@ -4791,8 +6144,13 @@ async function iniciar() {
       regiaoNome: regiaoLink === ID_CAPITAL ? NOME_CAPITAL : "" };
   }
   if (DEMO) {
+    LS.del("entradaPendente");   // demo não envenena o aparelho
     demoSeed();
-    if (PARAMS.has("entrar")) { LS.set("entradaPendente", { nome: "Caio Almeida", regiaoNome: NOME_CAPITAL, regiaoId: ID_CAPITAL }); }
+    carregarRegioesExtras();
+    if (PARAMS.has("entrar")) {
+      entradaPendenteDemo = { nome: "Pessoa de Demonstração",
+        regiaoNome: NOME_CAPITAL, regiaoId: ID_CAPITAL };
+    }
     S.user = { uid: "demo-dono", email: "dono@exemplo.com", photoURL: "" };
     if (PARAMS.has("entrada")) telaEntrada();
     else await depoisDoLogin();
@@ -4811,7 +6169,8 @@ async function iniciar() {
   try { await comTimeout(auth.getRedirectResult(), 2500, null); } catch (e) {
     registrarErro("entrada", "retorno do login: " + (e.code || "") + " " + (e.message || e));
   }
-  let primeira = true;
+  carregarRegioesExtras();
+  let primeira = true, ultimoUid = "";
   auth.onAuthStateChanged(async user => {
     if (primeira) {
       primeira = false;
@@ -4819,10 +6178,15 @@ async function iniciar() {
     }
     if (user) {
       if (!S.user || S.user.uid !== user.uid) {
+        /* trocou de conta: limpa papel/região/fila/torneio/perfil/
+           caches da conta anterior antes de entrar na nova */
+        if (ultimoUid && ultimoUid !== user.uid) limparSessaoLocal();
+        ultimoUid = user.uid;
         S.user = { uid: user.uid, email: user.email, photoURL: user.photoURL };
         await depoisDoLogin();
       }
-    } else if (!S.user) {
+    } else {
+      if (ultimoUid) { ultimoUid = ""; limparSessaoLocal(); }
       telaEntrada(); mostrarAvisoNotif();
     }
   });
