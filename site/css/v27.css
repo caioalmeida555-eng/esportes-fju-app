@@ -134,7 +134,7 @@ html.v27-escuro .v27-codigo{color:#7fd6a4}
 .v27-figurinha button{z-index:1;background:rgba(255,255,255,.9);color:#07502a;font-weight:800;
   font-size:12px;border-radius:99px;padding:6px 12px;margin-top:4px}
 
-/* ---------- torneio ao vivo / chaveamento / telão ---------- */
+/* ---------- chaveamento / sorteio / telão (liderança) ---------- */
 .v27-confronto{background:var(--cartao);border-radius:18px;padding:12px 14px;
   box-shadow:var(--sombra);margin-bottom:10px}
 .v27-confronto .linha{display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:16px}
@@ -149,7 +149,7 @@ html.v27-escuro .v27-sorteio-nome{color:#7fd6a4}
 .v27-sorteio-nome.revelado{animation:v27-pop .45s ease}
 @keyframes v27-pop{0%{transform:scale(.6);opacity:0}60%{transform:scale(1.12)}100%{transform:scale(1);opacity:1}}
 #v27-telao{position:fixed;inset:0;z-index:80;background:#052e18;color:#fff;
-  overflow:auto;padding:calc(26px + env(safe-area-inset-top)) calc(26px + env(safe-area-inset-right)) calc(26px + env(safe-area-inset-bottom)) calc(26px + env(safe-area-inset-left))}
+  overflow:auto;padding:calc(76px + env(safe-area-inset-top)) calc(26px + env(safe-area-inset-right)) calc(26px + env(safe-area-inset-bottom)) calc(26px + env(safe-area-inset-left))}
 #v27-telao h1{font-size:clamp(28px,6vw,54px);text-align:center;margin-bottom:6px}
 #v27-telao .sub{text-align:center;opacity:.85;margin-bottom:20px;font-size:clamp(14px,2.5vw,22px)}
 #v27-telao .v27-confronto{background:rgba(255,255,255,.1);color:#fff;font-size:clamp(16px,3vw,28px)}
